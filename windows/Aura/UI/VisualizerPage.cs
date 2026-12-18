@@ -220,6 +220,8 @@ public sealed class AutoHide
     private readonly FrameworkElement _host;
     private double _deadline;
     private bool _shown = true;
+    /// <summary>True while the controls are up (IdleTracker.active on the Mac).</summary>
+    public bool Active => _shown;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(0.2) };
     private Point _lastMouse;
 
@@ -266,24 +268,30 @@ public sealed class AutoHide
 }
 
 /// <summary>The Visualizer page: the visualizer fills the page with stage lyrics on top and an auto-hiding bar.</summary>
-public sealed class VisualizerPage : Grid
+/// <summary>
+/// Port of VisualizerPage: the visualizer edge to edge (it runs under the glass sidebar, like ignoresSafeArea),
+/// stage lyrics over it, and the control bar 24 pt from the bottom, hidden while idle.
+/// </summary>
+public sealed class VisualizerPage : Grid, IInsetPage
 {
     public VisualizerView View { get; } = new();
     private readonly VisualizerControlBar _bar = new();
+    private readonly StageLyricsView _lyrics = new();
+    private double _inset;
+    public double Inset
+    {
+        get => _inset;
+        set { _inset = value; _lyrics.Margin = new Thickness(value + 20, 20 + NowPlayingPage.TitleBar, 20, 20); _bar.Margin = new Thickness(value + 24, 24, 24, 24); }
+    }
 
     public VisualizerPage()
     {
-        var frame = new Border { CornerRadius = new CornerRadius(18), ClipToBounds = true, Margin = new Thickness(14, 14, 14, 14) };
-        var inner = new Grid();
-        inner.Children.Add(View);
-        inner.Children.Add(new StageLyricsView { Margin = new Thickness(20) });
-        frame.Child = inner;
-        // Rounded clip for the D3D image.
-        frame.SizeChanged += (_, _) => inner.Clip = new RectangleGeometry(new Rect(0, 0, frame.ActualWidth, frame.ActualHeight), 18, 18);
-        Children.Add(frame);
-        _bar.Margin = new Thickness(0, 0, 0, 30);
+        Background = Brushes.Black;
+        ClipToBounds = true;
+        Children.Add(View);
+        Children.Add(_lyrics);
         Children.Add(_bar);
-        Background = Brushes.Transparent;
+        Inset = 0;
         var ah = new AutoHide(this, () => _bar.AnyPopupOpen || _bar.IsMouseOver, false, _bar);
         IsVisibleChanged += (_, _) => { if (IsVisible) ah.Poke(4); };
     }

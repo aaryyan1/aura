@@ -44,8 +44,14 @@ dotnet build
 | `--screenshot <dir or file.png> [--page NowPlaying\|Library\|Visualizer\|Glow\|Sources]` | Captures each page, then quits |
 | `--stills <dir>` | Renders every visualizer mode to PNG off-screen |
 | `--fullscreen` | Opens the full-screen visualizer at start |
+| `--screenshot <file.png> --page fullscreen` | Opens the full-screen visualizer and captures it |
+| `--stress` | Drives every page, control, mode and setting hard, then writes frame timing, leaks and errors to `stress.txt` |
 | `--selftest` | Checks LRC parsing, lyric timing and title cleanup, and writes `%LOCALAPPDATA%\Aura\selftest.txt` |
 | `--compile-shaders <dir>` | Writes the precompiled shaders |
 | `<files or folders>` | Adds them to the library and plays the first ("Open with Aura") |
 
-Logs go to `%LOCALAPPDATA%\Aura\aura.log`.
+Logs go to `%LOCALAPPDATA%\Aura\aura.log`. Set `AURA_HOME` to another folder to keep test runs away from your real settings and library:
+
+```powershell
+$env:AURA_HOME = "$env:TEMP\aura-test"; .\Aura\bin\Debug\net8.0-windows10.0.19041.0\Aura.exe song.mp3 --stress
+```

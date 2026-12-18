@@ -12,11 +12,13 @@ public partial class App : Application
 {
     private static Mutex? _single;
     public static MainWindow? Shell { get; private set; }
-    public static string LogDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aura");
+    /// <summary>Settings, library, logs and shader cache. AURA_HOME overrides it (used by tests so they never touch real data).</summary>
+    public static string LogDir => Environment.GetEnvironmentVariable("AURA_HOME") is { Length: > 0 } home ? home : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aura");
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        Resources["DisplayFont"] = UI.Fonts.Rounded;
         _single = new Mutex(true, "Aura.Windows.SingleInstance", out bool first);
         bool test = e.Args.Any(a => a.StartsWith("--"));
         if (ArgValue(e.Args, "--compile-shaders") is string shaderDir)
@@ -74,6 +76,7 @@ public partial class App : Application
 
         if (ArgValue(e.Args, "--screenshot") is string shot) SelfTest.ScheduleScreenshots(shot, ArgValue(e.Args, "--page"));
         if (e.Args.Contains("--selftest")) SelfTest.Run();
+        if (e.Args.Contains("--stress")) StressTest.Run();
         if (e.Args.Contains("--fullscreen")) Dispatcher.BeginInvoke(FullscreenWindow.Toggle, DispatcherPriority.ApplicationIdle);
         if (ArgValue(e.Args, "--stills") is string stills) { try { SelfTest.Stills(stills); } catch (Exception ex) { Log(ex); } Quit(); }
     }

@@ -16,27 +16,48 @@ namespace Aura.UI;
 
 public enum PageId { NowPlaying, Library, Visualizer, Glow, Sources }
 
+/// <summary>A page that draws under the floating sidebar and insets only its content.</summary>
+public interface IInsetPage { double Inset { get; set; } }
+
+/// <summary>The sidebar's SF Symbols, drawn as vectors.</summary>
+internal static class SidebarIcons
+{
+    private static Geometry G(string d) { var g = Geometry.Parse(d); g.Freeze(); return g; }
+    // play.circle.fill: a disc with the triangle knocked out.
+    public static readonly Geometry NowPlaying = G("F0 M 9,0 A 9,9 0 1 1 8.99,0 Z M 7,5.2 L 7,12.8 L 13,9 Z");
+    // music.note.list
+    public static readonly Geometry Library = G("M 0,3 L 9,3 L 9,4.6 L 0,4.6 Z M 0,7.4 L 9,7.4 L 9,9 L 0,9 Z M 0,11.8 L 6,11.8 L 6,13.4 L 0,13.4 Z M 12,1 L 18,0 L 18,2.2 L 13.6,3 L 13.6,14 A 2.6,2.3 0 1 1 12,12 Z");
+    // waveform
+    public static readonly Geometry Waveform = G("M 0,7.5 L 1.4,7.5 L 1.4,10.5 L 0,10.5 Z M 3.2,5 L 4.6,5 L 4.6,13 L 3.2,13 Z M 6.4,1.5 L 7.8,1.5 L 7.8,16.5 L 6.4,16.5 Z M 9.6,4 L 11,4 L 11,14 L 9.6,14 Z M 12.8,0 L 14.2,0 L 14.2,18 L 12.8,18 Z M 16,6 L 17.4,6 L 17.4,12 L 16,12 Z");
+    // rays
+    public static readonly Geometry Rays = G("M 8.3,0 L 9.7,0 L 9.7,4 L 8.3,4 Z M 8.3,14 L 9.7,14 L 9.7,18 L 8.3,18 Z M 0,8.3 L 4,8.3 L 4,9.7 L 0,9.7 Z M 14,8.3 L 18,8.3 L 18,9.7 L 14,9.7 Z M 2.6,3.6 L 3.6,2.6 L 6.4,5.4 L 5.4,6.4 Z M 11.6,12.6 L 12.6,11.6 L 15.4,14.4 L 14.4,15.4 Z M 2.6,14.4 L 5.4,11.6 L 6.4,12.6 L 3.6,15.4 Z M 11.6,5.4 L 14.4,2.6 L 15.4,3.6 L 12.6,6.4 Z");
+    // antenna.radiowaves.left.and.right
+    public static readonly Geometry Antenna = G("M 8.2,8 L 9.8,8 L 10.6,18 L 7.4,18 Z M 9,4.6 A 2.2,2.2 0 1 1 8.99,4.6 Z M 4.6,2.2 L 5.7,3.2 A 6.4,6.4 0 0 0 5.7,12.4 L 4.6,13.4 A 7.9,7.9 0 0 1 4.6,2.2 Z M 13.4,2.2 A 7.9,7.9 0 0 1 13.4,13.4 L 12.3,12.4 A 6.4,6.4 0 0 0 12.3,3.2 Z M 1.8,0 L 2.9,1 A 10.4,10.4 0 0 0 2.9,14.6 L 1.8,15.6 A 11.9,11.9 0 0 1 1.8,0 Z M 16.2,0 A 11.9,11.9 0 0 1 16.2,15.6 L 15.1,14.6 A 10.4,10.4 0 0 0 15.1,1 Z");
+    // sidebar.left (stroked)
+    public static readonly Geometry Sidebar = G("M 2.5,0.5 L 15.5,0.5 A 2,2 0 0 1 17.5,2.5 L 17.5,11.5 A 2,2 0 0 1 15.5,13.5 L 2.5,13.5 A 2,2 0 0 1 0.5,11.5 L 0.5,2.5 A 2,2 0 0 1 2.5,0.5 Z M 6.5,0.5 L 6.5,13.5 M 2.5,3.5 L 4.5,3.5 M 2.5,5.5 L 4.5,5.5 M 2.5,7.5 L 4.5,7.5");
+}
+
 /// <summary>
 /// The main window: dark, title bar hidden with caption buttons over the content, a translucent collapsible sidebar,
 /// and a background of the blurred, drifting album cover tinted by its palette, with star dust and a dim visualizer.
 /// </summary>
 public sealed class MainWindow : Window
 {
+    public const double SidebarWidth = 218;   // 210 pt panel + 8 pt inset, as on the Mac
     private readonly Grid _root = new();
-    private readonly Image _bgArt = new() { Stretch = Stretch.UniformToFill, Opacity = 0.9 };
-    private readonly VisualizerView _bgViz = new() { Intensity = 0.55f, Opacity = 0.5 };
-    private readonly System.Windows.Shapes.Rectangle _tint = new() { IsHitTestVisible = false };
-    private readonly StarDust _stars = new();
     private readonly Grid _content = new();
     private readonly Border _sidebar = new();
-    private readonly ColumnDefinition _sideCol = new() { Width = new GridLength(250) };
     private readonly Dictionary<PageId, FrameworkElement> _pages = new();
     private readonly Dictionary<PageId, RadioButton> _nav = new();
     private readonly Hud _hud = new();
     private readonly PlaybackKeys _keys;
-    private readonly Image _miniArt = new() { Width = 46, Height = 46, Stretch = Stretch.UniformToFill };
-    private readonly TextBlock _miniTitle = Ui.Text("Nothing playing", 13, FontWeights.SemiBold);
-    private readonly TextBlock _miniArtist = Ui.Text("", 12, null, "TextDimBrush");
+    private readonly Image _miniArt = new() { Width = 36, Height = 36, Stretch = Stretch.UniformToFill };
+    private readonly Border _miniArtFrame = new() { Width = 36, Height = 36, CornerRadius = new CornerRadius(6), ClipToBounds = true };
+    private readonly ScaleTransform _miniPulse = new(1, 1, 18, 18);
+    private readonly DropShadowEffect _miniGlow = new() { ShadowDepth = 0, BlurRadius = 12, Opacity = 0.5 };
+    private readonly FrameworkElement _mini;
+    private readonly TextBlock _miniTitle = Ui.Text("", 11, FontWeights.Bold);
+    private readonly TextBlock _miniArtist = Ui.Text("", 10, null, "TextDimBrush");
     private PageId _page = PageId.NowPlaying;
     private bool _sidebarOpen = true;
 
@@ -45,7 +66,7 @@ public sealed class MainWindow : Window
         Title = "Aura";
         Width = 1180; Height = 760; MinWidth = 820; MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x0D, 0x12));
+        Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));   // macOS dark window background
         Foreground = Brushes.White;
         FontFamily = Ui.UiFont;
         try { Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/Aura.ico")); } catch { }
@@ -57,7 +78,7 @@ public sealed class MainWindow : Window
         UseLayoutRounding = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
 
-        BuildBackdrop();
+        _mini = BuildMiniTile();
         BuildBody();
         BuildCaptionButtons();
         _root.Children.Add(_hud);
@@ -70,103 +91,83 @@ public sealed class MainWindow : Window
 
         var c = NowPlayingCenter.Shared;
         c.PropertyChanged += OnCenterChanged;
-        AppSettings.Shared.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(AppSettings.BackgroundVisuals)) UpdateBgViz(); };
+        CompositionTarget.Rendering += (_, _) =>
+        {
+            if (!IsVisible || _mini.Visibility != Visibility.Visible) return;
+            var m = Audio.Motion.Shared.Sample();
+            _miniPulse.ScaleX = _miniPulse.ScaleY = 1 + m.Kick * 0.06;
+            _miniGlow.Opacity = 0.35 + m.Pulse * 0.5;
+        };
         RefreshNowPlaying();
         Show(PageId.NowPlaying);
     }
 
     // ---------- Construction ----------
 
-    private void BuildBackdrop()
-    {
-        var back = new Grid { ClipToBounds = true, IsHitTestVisible = false };
-        var drift = new TranslateTransform();
-        var zoom = new ScaleTransform(1.35, 1.35);
-        _bgArt.RenderTransformOrigin = new Point(0.5, 0.5);
-        _bgArt.RenderTransform = new TransformGroup { Children = { zoom, drift } };
-        _bgArt.Effect = new BlurEffect { Radius = 70, RenderingBias = RenderingBias.Performance, KernelType = KernelType.Gaussian };
-        RenderOptions.SetBitmapScalingMode(_bgArt, BitmapScalingMode.LowQuality);
-        // Slow drift: never stops, never jumps.
-        drift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-40, 40, TimeSpan.FromSeconds(37)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() });
-        drift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(30, -30, TimeSpan.FromSeconds(29)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() });
-        zoom.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.3, 1.45, TimeSpan.FromSeconds(41)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() });
-        zoom.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.3, 1.45, TimeSpan.FromSeconds(41)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() });
-        back.Children.Add(_bgArt);
-        back.Children.Add(_bgViz);
-        back.Children.Add(_tint);
-        back.Children.Add(new System.Windows.Shapes.Rectangle
-        {
-            Fill = new RadialGradientBrush(Color.FromArgb(70, 0, 0, 0), Color.FromArgb(190, 6, 5, 10)) { RadiusX = 0.8, RadiusY = 0.8 },
-        });
-        back.Children.Add(_stars);
-        _root.Children.Add(back);
-    }
-
     private void BuildBody()
     {
-        var body = new Grid();
-        body.ColumnDefinitions.Add(_sideCol);
-        body.ColumnDefinitions.Add(new ColumnDefinition());
+        // Pages fill the whole window (the Now Playing background runs under the glass sidebar, as on the Mac);
+        // each page keeps its content clear of the sidebar with an inset.
+        _root.Children.Add(_content);
 
-        // Sidebar.
-        _sidebar.Margin = new Thickness(10, 10, 0, 10);
-        _sidebar.CornerRadius = new CornerRadius(16);
-        _sidebar.Background = new SolidColorBrush(Color.FromArgb(150, 22, 21, 28));
-        _sidebar.BorderBrush = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255));
+        // Floating sidebar panel (NavigationSplitView source list on macOS 26).
+        _sidebar.Width = SidebarWidth - 8;
+        _sidebar.HorizontalAlignment = HorizontalAlignment.Left;
+        _sidebar.Margin = new Thickness(8);
+        _sidebar.CornerRadius = new CornerRadius(18);
+        _sidebar.Background = new SolidColorBrush(Color.FromArgb(178, 40, 40, 46));
+        _sidebar.BorderBrush = new SolidColorBrush(Color.FromArgb(20, 255, 255, 255));
         _sidebar.BorderThickness = new Thickness(1);
+        _sidebar.Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 4, Direction = 270, Opacity = 0.35 };
         var side = new DockPanel();
-        var top = new Grid { Height = 52 };
-        var brand = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 4, 0, 0) };
-        brand.Children.Add(new Image { Source = new BitmapImage(new Uri("pack://application:,,,/Assets/Aura.png")), Width = 22, Height = 22 });
-        var bt = Ui.Text("Aura", 15, FontWeights.Bold);
-        bt.Margin = new Thickness(8, 0, 0, 0);
-        brand.Children.Add(bt);
-        top.Children.Add(brand);
-        var collapse = Ui.IconButton("\uE700", ToggleSidebar, "Hide sidebar", 14);
+        var top = new Grid { Height = 44 };
+        var collapse = SidebarToggle("Hide sidebar");
         collapse.HorizontalAlignment = HorizontalAlignment.Right;
-        collapse.Margin = new Thickness(0, 6, 8, 0);
-        WindowChrome.SetIsHitTestVisibleInChrome(collapse, true);
+        collapse.Margin = new Thickness(0, 8, 10, 0);
         top.Children.Add(collapse);
         DockPanel.SetDock(top, Dock.Top);
         side.Children.Add(top);
 
-        var mini = BuildMiniTile();
-        DockPanel.SetDock(mini, Dock.Bottom);
-        side.Children.Add(mini);
+        DockPanel.SetDock(_mini, Dock.Bottom);
+        side.Children.Add(_mini);
 
-        var nav = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
-        nav.Children.Add(NavItem(PageId.NowPlaying, "\uE768", "Now Playing"));
-        nav.Children.Add(NavItem(PageId.Library, "\uE8F1", "Library"));
-        nav.Children.Add(NavItem(PageId.Visualizer, "\uE9D9", "Visualizer"));
-        nav.Children.Add(NavItem(PageId.Glow, "\uE706", "Glow & Colors"));
-        nav.Children.Add(NavItem(PageId.Sources, "\uEC05", "Sources & Lyrics"));
+        var nav = new StackPanel { Margin = new Thickness(0, 0, 0, 0) };
+        nav.Children.Add(NavItem(PageId.NowPlaying, SidebarIcons.NowPlaying, "Now Playing"));
+        nav.Children.Add(NavItem(PageId.Library, SidebarIcons.Library, "Library"));
+        nav.Children.Add(NavItem(PageId.Visualizer, SidebarIcons.Waveform, "Visualizer"));
+        nav.Children.Add(NavItem(PageId.Glow, SidebarIcons.Rays, "Glow & Colors"));
+        nav.Children.Add(NavItem(PageId.Sources, SidebarIcons.Antenna, "Sources & Lyrics"));
         side.Children.Add(nav);
         _sidebar.Child = side;
-        body.Children.Add(_sidebar);
-
-        Grid.SetColumn(_content, 1);
-        body.Children.Add(_content);
-        _root.Children.Add(body);
+        _root.Children.Add(_sidebar);
 
         // Re-open button when the sidebar is collapsed.
-        _reopen = Ui.IconButton("\uE700", ToggleSidebar, "Show sidebar", 14);
+        _reopen = SidebarToggle("Show sidebar");
         _reopen.HorizontalAlignment = HorizontalAlignment.Left;
         _reopen.VerticalAlignment = VerticalAlignment.Top;
-        _reopen.Margin = new Thickness(12, 8, 0, 0);
+        _reopen.Margin = new Thickness(14, 12, 0, 0);
         _reopen.Visibility = Visibility.Collapsed;
-        WindowChrome.SetIsHitTestVisibleInChrome(_reopen, true);
         _root.Children.Add(_reopen);
+    }
+
+    private Button SidebarToggle(string tip)
+    {
+        var b = Ui.IconButton("", ToggleSidebar, tip, 14);
+        b.Width = 32; b.Height = 28;
+        b.Content = new System.Windows.Shapes.Path { Data = SidebarIcons.Sidebar, Stroke = new SolidColorBrush(Color.FromArgb(170, 255, 255, 255)), StrokeThickness = 1.3, Width = 18, Height = 14, Stretch = Stretch.Fill };
+        WindowChrome.SetIsHitTestVisibleInChrome(b, true);
+        return b;
     }
 
     private Button _reopen = null!;
 
-    private RadioButton NavItem(PageId id, string glyph, string label)
+    private RadioButton NavItem(PageId id, Geometry icon, string label)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        var ic = new TextBlock { Text = glyph, FontFamily = Ui.IconFont, FontSize = 17, VerticalAlignment = VerticalAlignment.Center, Width = 30 };
-        ic.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding("Foreground") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(RadioButton), 1) });
+        var ic = new System.Windows.Shapes.Path { Data = icon, Width = 18, Height = 18, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center };
+        ic.SetBinding(System.Windows.Shapes.Shape.FillProperty, new System.Windows.Data.Binding("Tag") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(RadioButton), 1) });
         sp.Children.Add(ic);
-        var t = new TextBlock { Text = label, FontSize = 15, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+        var t = new TextBlock { Text = label, FontSize = 15, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(11, 0, 0, 0) };
         t.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding("Foreground") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(RadioButton), 1) });
         sp.Children.Add(t);
         var r = new RadioButton { Content = sp };
@@ -176,16 +177,20 @@ public sealed class MainWindow : Window
         return r;
     }
 
+    /// <summary>MiniNowPlaying: pulsing 36 pt art, bold caption title and caption2 artist, padded 10.</summary>
     private FrameworkElement BuildMiniTile()
     {
-        var g = new Grid { Margin = new Thickness(14), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        var g = new Grid { Margin = new Thickness(10, 10, 10, 12), Cursor = Cursors.Hand, Background = Brushes.Transparent };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition());
-        var art = new Border { CornerRadius = new CornerRadius(8), ClipToBounds = true, Child = _miniArt, Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)) };
-        art.Effect = new DropShadowEffect { BlurRadius = 14, ShadowDepth = 3, Opacity = 0.5 };
-        g.Children.Add(art);
-        var txt = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        _miniArtFrame.Child = _miniArt;
+        _miniArtFrame.Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+        var holder = new Grid { Width = 36, Height = 36, RenderTransform = _miniPulse, Effect = _miniGlow };
+        holder.Children.Add(_miniArtFrame);
+        g.Children.Add(holder);
+        var txt = new StackPanel { Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         txt.Children.Add(_miniTitle);
+        _miniArtist.Margin = new Thickness(0, 1, 0, 0);
         txt.Children.Add(_miniArtist);
         Grid.SetColumn(txt, 1);
         g.Children.Add(txt);
@@ -250,21 +255,25 @@ public sealed class MainWindow : Window
             }
             else p.Visibility = Visibility.Collapsed;
         }
-        _stars.Origin = id == PageId.NowPlaying ? new Point(_sidebarOpen ? 0.36 : 0.3, 0.38) : new Point(0.5, 0.5);
-        _stars.Visibility = id == PageId.Visualizer ? Visibility.Collapsed : Visibility.Visible;
-        UpdateBgViz();
+        ApplyInset();
     }
 
-    private void UpdateBgViz()
+    /// <summary>Left inset that keeps page content clear of the floating sidebar.</summary>
+    public double Inset => _sidebarOpen ? SidebarWidth : 0;
+
+    private void ApplyInset()
     {
-        // The Visualizer page draws its own; never run two full-window visualizers at once.
-        _bgViz.Visibility = AppSettings.Shared.BackgroundVisuals && _page != PageId.Visualizer ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var (pid, p) in _pages)
+        {
+            if (p is IInsetPage ip) { ip.Inset = Inset; p.Margin = new Thickness(0); }
+            else p.Margin = new Thickness(Inset, 0, 0, 0);
+        }
     }
 
-    private void ToggleSidebar()
+    public void ToggleSidebar()
     {
         _sidebarOpen = !_sidebarOpen;
-        _sideCol.Width = new GridLength(_sidebarOpen ? 250 : 0);
+        ApplyInset();
         _sidebar.Visibility = _sidebarOpen ? Visibility.Visible : Visibility.Collapsed;
         _reopen.Visibility = _sidebarOpen ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -277,39 +286,19 @@ public sealed class MainWindow : Window
             RefreshNowPlaying();
     }
 
-    private BitmapSource? _bgSource;
-
     private void RefreshNowPlaying()
     {
         var c = NowPlayingCenter.Shared;
-        _miniTitle.Text = c.Track?.Title ?? "Nothing playing";
+        _mini.Visibility = c.Track != null ? Visibility.Visible : Visibility.Hidden;
+        _miniTitle.Text = c.Track?.Title ?? "";
         _miniArtist.Text = c.Track?.Artist ?? "";
         _miniArt.Source = c.Artwork;
-        if (!ReferenceEquals(_bgSource, c.Artwork))
+        _miniGlow.Color = c.Palette.PrimaryColor;
+        if (c.Artwork == null)
         {
-            _bgSource = c.Artwork;
-            // A tiny copy is plenty for a heavy blur, and much cheaper.
-            BitmapSource? small = null;
-            if (c.Artwork != null)
-            {
-                var s = 96.0 / Math.Max(1, c.Artwork.PixelWidth);
-                small = new TransformedBitmap(c.Artwork, new ScaleTransform(s, s));
-                small.Freeze();
-            }
-            var fadeOut = new DoubleAnimation(0.25, TimeSpan.FromSeconds(0.3));
-            fadeOut.Completed += (_, _) =>
-            {
-                _bgArt.Source = small;
-                _bgArt.BeginAnimation(OpacityProperty, new DoubleAnimation(0.9, TimeSpan.FromSeconds(0.9)));
-            };
-            _bgArt.BeginAnimation(OpacityProperty, fadeOut);
+            var p = c.Palette;
+            _miniArtFrame.Background = new LinearGradientBrush(p.PrimaryColor, p.SecondaryColor, 45);
         }
-        var p = c.Palette;
-        Color Dim(Color col, byte a) => Color.FromArgb(a, col.R, col.G, col.B);
-        _tint.Fill = new LinearGradientBrush(new GradientStopCollection
-        {
-            new(Dim(p.PrimaryColor, 70), 0), new(Dim(p.SecondaryColor, 40), 0.55), new(Dim(p.AccentColor, 60), 1),
-        }, 35);
     }
 
     // ---------- Keyboard ----------

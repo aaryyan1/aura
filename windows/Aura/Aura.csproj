@@ -13,7 +13,7 @@
     <AssemblyName>Aura</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Aura.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>Aura</Product>
     <Description>Music visualizer with synced lyrics and a screen glow</Description>
     <Copyright>Aura</Copyright>
@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Visuals\Shaders.hlsl" LogicalName="Aura.Visuals.Shaders.hlsl" />
+    <Resource Include="Assets\Fonts\*.ttf" />
     <EmbeddedResource Include="Visuals\Compiled\*.cso" LogicalName="Aura.Visuals.Compiled.%(Filename).cso" />
     <EmbeddedResource Include="Visuals\Compiled\hash" LogicalName="Aura.Visuals.Compiled.hash" Condition="Exists('Visuals\Compiled\hash')" />
     <Resource Include="Assets\Aura.ico" />

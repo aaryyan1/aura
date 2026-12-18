@@ -51,6 +51,22 @@ public static class SelfTest
 
     public static void ScheduleScreenshots(string target, string? page)
     {
+        if (string.Equals(page, "fullscreen", StringComparison.OrdinalIgnoreCase))
+        {
+            // Full-screen visualizer: open it, let the track card announce itself, capture that window.
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            int step = 0;
+            t.Tick += (_, _) =>
+            {
+                if (step++ == 0) { FullscreenWindow.Toggle(); t.Interval = TimeSpan.FromSeconds(2.5); return; }
+                var fs = Application.Current.Windows.OfType<FullscreenWindow>().FirstOrDefault(w => w.IsVisible);
+                if (fs != null) Capture(fs, target.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? target : Path.Combine(target, "fullscreen.png"));
+                t.Stop();
+                App.Quit();
+            };
+            t.Start();
+            return;
+        }
         var pages = page != null && Enum.TryParse<PageId>(page, true, out var one) ? new[] { one } : Enum.GetValues<PageId>();
         bool many = pages.Length > 1 || Directory.Exists(target) || !target.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
         if (many) Directory.CreateDirectory(target);
@@ -72,9 +88,13 @@ public static class SelfTest
         timer.Start();
     }
 
-    /// <summary>Copies the window's pixels from the screen, so D3D content and overlays are included.</summary>
+    /// <summary>
+    /// Captures only this window's own pixels (PrintWindow with PW_RENDERFULLCONTENT, which includes D3D content), so
+    /// other apps, overlays or desktop lyrics in front of it never end up in a screenshot. Falls back to a screen copy.
+    /// </summary>
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
 
     public static void Capture(Window w, string file)
     {
@@ -83,8 +103,14 @@ public static class SelfTest
         GetWindowRect(h, out var r);
         int width = r.Right - r.Left, height = r.Bottom - r.Top;
         using var bmp = new System.Drawing.Bitmap(width, height);
+        bool ok;
         using (var g = System.Drawing.Graphics.FromImage(bmp))
-            g.CopyFromScreen(r.Left, r.Top, 0, 0, new System.Drawing.Size(width, height));
+        {
+            var hdc = g.GetHdc();
+            ok = PrintWindow(h, hdc, 2);
+            g.ReleaseHdc(hdc);
+            if (!ok) g.CopyFromScreen(r.Left, r.Top, 0, 0, new System.Drawing.Size(width, height));
+        }
         bmp.Save(file, System.Drawing.Imaging.ImageFormat.Png);
     }
 }

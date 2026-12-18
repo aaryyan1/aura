@@ -7,6 +7,24 @@ using Aura.Core;
 
 namespace Aura.UI;
 
+/// <summary>Fonts bundled in Assets/Fonts (SIL OFL), standing in for the Mac's SF Rounded and friends.</summary>
+public static class Fonts
+{
+    private static readonly Uri Base = new("pack://application:,,,/");
+    private static readonly Dictionary<string, FontFamily> Cache = new();
+    public static FontFamily Get(string family)
+    {
+        lock (Cache)
+        {
+            if (!Cache.TryGetValue(family, out var f))
+                Cache[family] = f = new FontFamily(Base, "./Assets/Fonts/#" + family + ", Segoe UI");
+            return f;
+        }
+    }
+    /// <summary>SF Rounded on the Mac: titles, lyrics.</summary>
+    public static FontFamily Rounded => Get("Nunito");
+}
+
 /// <summary>Small factory helpers so pages can be built in code with the shared theme.</summary>
 public static class Ui
 {

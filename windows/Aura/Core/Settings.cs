@@ -66,19 +66,20 @@ public static class Enums
     };
 
     /// <summary>Windows fonts with the closest character to each Mac typeface (all ship with Windows 10/11).</summary>
+    /// <summary>The bundled OFL fonts that stand in for the Mac's system fonts (see Assets/Fonts).</summary>
     public static (FontFamily family, System.Windows.FontWeight weight, double scale) Face(this LyricsFont f) => f switch
     {
-        LyricsFont.Rounded => (new FontFamily("Segoe UI Variable Display, Segoe UI"), System.Windows.FontWeights.Black, 1.0),
-        LyricsFont.Display => (new FontFamily("Segoe UI"), System.Windows.FontWeights.Black, 1.0),
-        LyricsFont.Serif => (new FontFamily("Georgia"), System.Windows.FontWeights.Bold, 1.04),
-        LyricsFont.Avenir => (new FontFamily("Bahnschrift"), System.Windows.FontWeights.Bold, 1.0),
-        LyricsFont.Futura => (new FontFamily("Century Gothic, Segoe UI"), System.Windows.FontWeights.Bold, 1.0),
-        LyricsFont.Condensed => (new FontFamily("Bahnschrift Condensed, Arial Narrow"), System.Windows.FontWeights.Bold, 1.12),
-        LyricsFont.Didot => (new FontFamily("Times New Roman"), System.Windows.FontWeights.Bold, 1.05),
-        LyricsFont.Optima => (new FontFamily("Candara, Segoe UI"), System.Windows.FontWeights.Bold, 1.0),
-        LyricsFont.Bodoni => (new FontFamily("Constantia, Georgia"), System.Windows.FontWeights.Bold, 1.04),
-        LyricsFont.Mono => (new FontFamily("Cascadia Mono, Consolas"), System.Windows.FontWeights.Bold, 0.9),
-        _ => (new FontFamily("Segoe Script, Gabriola"), System.Windows.FontWeights.Bold, 1.1),
+        LyricsFont.Rounded => (UI.Fonts.Get("Nunito"), System.Windows.FontWeights.Black, 1.0),
+        LyricsFont.Display => (UI.Fonts.Get("Inter"), System.Windows.FontWeights.Black, 1.0),
+        LyricsFont.Serif => (UI.Fonts.Get("Source Serif 4 14pt"), System.Windows.FontWeights.Black, 1.0),
+        LyricsFont.Avenir => (UI.Fonts.Get("Nunito Sans Normal"), System.Windows.FontWeights.Black, 1.0),
+        LyricsFont.Futura => (UI.Fonts.Get("Jost"), System.Windows.FontWeights.Black, 1.0),
+        LyricsFont.Condensed => (UI.Fonts.Get("Oswald"), System.Windows.FontWeights.Bold, 1.12),
+        LyricsFont.Didot => (UI.Fonts.Get("Playfair Display"), System.Windows.FontWeights.Black, 1.0),
+        LyricsFont.Optima => (UI.Fonts.Get("Marcellus"), System.Windows.FontWeights.Normal, 1.0),
+        LyricsFont.Bodoni => (UI.Fonts.Get("Bodoni Moda 11pt"), System.Windows.FontWeights.Black, 1.0),
+        LyricsFont.Mono => (UI.Fonts.Get("JetBrains Mono"), System.Windows.FontWeights.ExtraBold, 1.0),
+        _ => (UI.Fonts.Get("Great Vibes"), System.Windows.FontWeights.Normal, 1.2),
     };
 }
 
@@ -89,7 +90,7 @@ public sealed class AppSettings : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aura");
+    private static string Dir => App.LogDir;
     private static string FilePath => Path.Combine(Dir, "settings.json");
 
     private JsonObject _data = new();

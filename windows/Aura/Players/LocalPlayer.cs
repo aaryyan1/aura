@@ -37,6 +37,14 @@ public sealed class LocalPlayer : INotifyPropertyChanged
     private RepeatMode _repeat = RepeatMode.All;
     public RepeatMode Repeat { get => _repeat; set { _repeat = value; Raise(nameof(Repeat)); } }
 
+    private float _volume = 1f;
+    /// <summary>Player volume 0…1 (Aura's own, separate from the Windows volume).</summary>
+    public float Volume
+    {
+        get => _volume;
+        set { _volume = Math.Clamp(value, 0f, 1f); lock (_lock) { if (_reader != null) _reader.Volume = _volume; } Raise(nameof(Volume)); }
+    }
+
     private int _current = -1;
     public LibraryItem? Current => _current >= 0 && _current < Queue.Count ? Queue[_current] : null;
     public bool IsPlaying { get; private set; }
@@ -161,6 +169,7 @@ public sealed class LocalPlayer : INotifyPropertyChanged
                 _reader = new AudioFileReader(Queue[index].Path);
                 if (Queue[index].Duration <= 0) Queue[index].Duration = _reader.TotalTime.TotalSeconds;
                 var tap = new TapProvider(_reader);
+                _reader.Volume = _volume;
                 _out = new WaveOutEvent { DesiredLatency = 120 };
                 _out.Init(tap);
                 _out.PlaybackStopped += OnStopped;
@@ -168,19 +177,31 @@ public sealed class LocalPlayer : INotifyPropertyChanged
             }
             IsPlaying = true;
         }
-        catch
+        catch (Exception ex)
         {
+            App.Log(ex);
             IsPlaying = false;
             StopOutput();
+            Raise(nameof(Current));
+            Raise(nameof(IsPlaying));
+            // A missing or unreadable file: move on, unless every song in the queue has failed in a row.
+            if (++_failures < Queue.Count) Application.Current?.Dispatcher.BeginInvoke(() => Next(auto: true));
+            return;
         }
+        _failures = 0;
         Raise(nameof(Current));
         Raise(nameof(IsPlaying));
     }
 
+    private int _failures;
+
     private void OnStopped(object? sender, StoppedEventArgs e)
     {
-        if (_stoppingOnPurpose) return;
-        Application.Current?.Dispatcher.BeginInvoke(TrackFinished);
+        // NAudio posts this through the UI SynchronizationContext, so it can arrive after a newer output has started:
+        // only the output that is still current may advance the queue (otherwise Next/Previous cascade forever).
+        if (_stoppingOnPurpose || !ReferenceEquals(sender, _out)) return;
+        if (e.Exception != null) App.Log(e.Exception);
+        Application.Current?.Dispatcher.BeginInvoke(() => { if (ReferenceEquals(sender, _out)) TrackFinished(); });
     }
 
     private void TrackFinished()
@@ -224,6 +245,7 @@ public sealed class LocalPlayer : INotifyPropertyChanged
         lock (_lock)
         {
             _stoppingOnPurpose = true;
+            if (_out != null) _out.PlaybackStopped -= OnStopped;
             try { _out?.Stop(); } catch { }
             try { _out?.Dispose(); } catch { }
             try { _reader?.Dispose(); } catch { }

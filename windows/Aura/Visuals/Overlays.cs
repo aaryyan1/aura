@@ -33,7 +33,68 @@ internal static class Native
         var ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
         ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex));
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | 0x4 /* NOZORDER */ | 0x20 /* FRAMECHANGED */);
     }
+
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+    /// <summary>True if a click at this screen point would land in one of our click-through overlays (a bug).</summary>
+    public static bool OverlayCatchesClicksAt(int x, int y, IEnumerable<IntPtr> overlays)
+    {
+        var h = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2 /* GA_ROOT */);
+        return overlays.Contains(h);
+    }
+}
+
+/// <summary>Bare Win32 popup windows with exactly the styles asked for.</summary>
+internal static class NativeWindow
+{
+    private delegate IntPtr WndProc(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    private static readonly WndProc Proc = WindowProc;   // kept alive for the process lifetime
+    private static bool _registered;
+    private const string ClassName = "AuraOverlayWindow";
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASSEX
+    {
+        public uint cbSize, style; public IntPtr lpfnWndProc; public int cbClsExtra, cbWndExtra;
+        public IntPtr hInstance, hIcon, hCursor, hbrBackground; public string? lpszMenuName, lpszClassName; public IntPtr hIconSm;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern ushort RegisterClassEx(ref WNDCLASSEX c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowEx(int ex, string cls, string name, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "DefWindowProcW")] private static extern IntPtr DefWindowProc(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
+
+    private static IntPtr WindowProc(IntPtr h, uint msg, IntPtr w, IntPtr l)
+    {
+        const uint WM_NCHITTEST = 0x84, WM_MOUSEACTIVATE = 0x21;
+        if (msg == WM_NCHITTEST) return new IntPtr(-1);          // HTTRANSPARENT
+        if (msg == WM_MOUSEACTIVATE) return new IntPtr(3);       // MA_NOACTIVATE
+        return DefWindowProc(h, msg, w, l);
+    }
+
+    public static IntPtr Create(string title, System.Drawing.Rectangle b, int exStyle)
+    {
+        var inst = GetModuleHandle(null);
+        if (!_registered)
+        {
+            var wc = new WNDCLASSEX
+            {
+                cbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(), lpfnWndProc = Marshal.GetFunctionPointerForDelegate(Proc),
+                hInstance = inst, lpszClassName = ClassName,
+            };
+            RegisterClassEx(ref wc);
+            _registered = true;
+        }
+        var h = CreateWindowEx(exStyle, ClassName, title, Native.WS_POPUP, b.X, b.Y, b.Width, b.Height, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+        if (h == IntPtr.Zero) throw new InvalidOperationException("CreateWindowEx failed: " + Marshal.GetLastWin32Error());
+        return h;
+    }
+
+    public static void Destroy(IntPtr h) { try { if (h != IntPtr.Zero) DestroyWindow(h); } catch { } }
 }
 
 /// <summary>
@@ -42,7 +103,7 @@ internal static class Native
 /// </summary>
 internal sealed class GlowWindow : IDisposable
 {
-    private readonly HwndSource _src;
+    private readonly IntPtr _hwnd;
     private readonly IDCompositionDevice _dcomp;
     private readonly IDCompositionTarget _target;
     private readonly IDCompositionVisual _visual;
@@ -57,16 +118,11 @@ internal sealed class GlowWindow : IDisposable
     public GlowWindow(System.Drawing.Rectangle bounds)
     {
         _bounds = bounds;
-        var p = new HwndSourceParameters("Aura Glow")
-        {
-            WindowStyle = Native.WS_POPUP,
-            ExtendedWindowStyle = Native.WS_EX_NOREDIRECTIONBITMAP | Native.WS_EX_TRANSPARENT | Native.WS_EX_LAYERED |
-                                  Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE,
-            PositionX = bounds.X, PositionY = bounds.Y, Width = bounds.Width, Height = bounds.Height,
-            UsesPerPixelTransparency = false,
-        };
-        _src = new HwndSource(p);
-        var hwnd = _src.Handle;
+        // A plain Win32 window, not an HwndSource: WPF strips WS_EX_LAYERED from its own windows, and without
+        // LAYERED + TRANSPARENT the overlay would swallow every click on the screen.
+        var hwnd = _hwnd = NativeWindow.Create("Aura Glow", bounds,
+            Native.WS_EX_NOREDIRECTIONBITMAP | Native.WS_EX_TRANSPARENT | Native.WS_EX_LAYERED |
+            Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE);
         Native.SetLayeredWindowAttributes(hwnd, 0, 255, 2 /* LWA_ALPHA */);
         var mon = Native.MonitorFromWindow(hwnd, 2);
         _dpiScale = Native.GetDpiForMonitor(mon, 0, out var dx, out _) == 0 ? dx / 96.0 : 1.0;
@@ -79,7 +135,7 @@ internal sealed class GlowWindow : IDisposable
         Native.ShowWindow(hwnd, 4 /* SW_SHOWNOACTIVATE */);
     }
 
-    public IntPtr Handle => _src.Handle;
+    public IntPtr Handle => _hwnd;
 
     private void EnsureSwapChain()
     {
@@ -128,12 +184,12 @@ internal sealed class GlowWindow : IDisposable
     }
 
     public void ReassertTopmost() =>
-        Native.SetWindowPos(_src.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
 
     public void Dispose()
     {
         try { _rtv?.Dispose(); _swap?.Dispose(); _visual.Dispose(); _target.Dispose(); _dcomp.Dispose(); } catch { }
-        try { _src.Dispose(); } catch { }
+        NativeWindow.Destroy(_hwnd);
     }
 }
 

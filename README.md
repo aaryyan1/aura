@@ -5,7 +5,7 @@ A music companion with reactive visuals for **macOS** and **Windows**. It shows 
 | | Mac | Windows |
 |---|---|---|
 | Code | [`mac/`](mac) – Swift, SwiftUI, Metal | [`windows/`](windows) – C#, .NET 8, WPF, Direct3D 11 |
-| Download | [`downloads/mac/Aura-1.0.dmg`](downloads/mac/Aura-1.0.dmg) | [`downloads/windows/Aura-1.0-win-x64.exe`](downloads/windows/Aura-1.0-win-x64.exe) |
+| Download | [`downloads/mac/Aura-1.0.dmg`](downloads/mac/Aura-1.0.dmg) | [`downloads/windows/Aura-1.0.1-win-x64.exe`](downloads/windows/Aura-1.0.1-win-x64.exe) |
 | Needs | macOS 14.2+ (Apple silicon or Intel) | Windows 10 (2004+) or Windows 11, 64-bit |
 
 The same builds are attached to the [latest release](../../releases/latest).
@@ -14,7 +14,7 @@ The same builds are attached to the [latest release](../../releases/latest).
 
 ## Download and open
 
-**Windows:** download `Aura-1.0-win-x64.exe` and run it. Nothing to install, since it is one self-contained file. The app isn't code-signed, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info › Run anyway** once.
+**Windows:** download `Aura-1.0.1-win-x64.exe` and run it. Nothing to install, since it is one self-contained file. The app isn't code-signed, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info › Run anyway** once.
 
 **Mac:** open `Aura-1.0.dmg` and drag Aura to Applications. The app is signed ad hoc, so on first launch:
 - macOS 15 and later: System Settings › Privacy & Security › **Open Anyway**.
@@ -29,7 +29,7 @@ The same builds are attached to the [latest release](../../releases/latest).
 - **Album art:** a 3D tilting cover, Ken Burns drift, vinyl record, reflection, beat bump, and star dust with beat sparks.
 - **Audio reaction:** FFT bands and beat detection from the system output (Core Audio tap on Mac, WASAPI loopback on Windows).
 
-![Full-screen visualizer with lyrics and screen glow](docs/screenshots/windows/fullscreen.jpg)
+![Full-screen visualizer with lyrics and the track card](docs/screenshots/windows/fullscreen.jpg)
 
 ![Visualizer modes](docs/screenshots/windows/visualizer-modes.jpg)
 
@@ -102,3 +102,7 @@ On Mac the same keys use ⌘ and ⇧⌘ (for example ⇧⌘F for full screen).
 ## Privacy
 
 Aura only sends a song's title, artist, album and length to [LRCLIB](https://lrclib.net) to find lyrics. Audio is analysed locally and never recorded. Settings stay on your computer (`%LOCALAPPDATA%\Aura` on Windows).
+
+## Credits
+
+The Windows app bundles these fonts so it can match the Mac app's lyric styles and SF Pro Rounded UI: Nunito, Inter, Source Serif 4, Nunito Sans, Jost, Oswald, Playfair Display, Marcellus, Bodoni Moda, JetBrains Mono and Great Vibes. They are all under the SIL Open Font License 1.1, and the licence for each one is next to it in [`windows/Aura/Assets/Fonts`](windows/Aura/Assets/Fonts).
