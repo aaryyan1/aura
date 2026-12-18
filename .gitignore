@@ -1,0 +1,20 @@
+# .NET
+bin/
+obj/
+windows/publish/
+*.user
+*.suo
+.vs/
+.idea/
+
+# Swift / macOS
+mac/.build/
+mac/build/
+mac/dist/
+.swiftpm/
+DerivedData/
+.DS_Store
+
+# Secrets
+.env
+*.pfx

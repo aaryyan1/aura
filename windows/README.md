@@ -1,0 +1,51 @@
+# Aura for Windows
+
+This is a native port of the Mac app (`../mac`), written in C# on .NET 8 and WPF, with Direct3D 11 for the visuals. It targets Windows 10 version 2004 (build 19041) and later.
+
+## Build
+
+```powershell
+dotnet build -c Release          # from this folder
+dotnet run --project Aura -c Release
+```
+
+Visual Studio 2022 or Rider can open `Aura.sln` directly. NuGet restores Vortice (Direct3D 11/9, DXGI, DirectComposition, D3DCompiler), NAudio 2.2.1 and TagLibSharp automatically.
+
+## How it maps to the Mac app
+
+| Mac | Windows |
+|---|---|
+| SwiftUI windows and views | WPF, written in code (`UI/`) |
+| Metal shaders (`Shaders.metal`) | HLSL (`Visuals/Shaders.hlsl`), a line-by-line translation |
+| `MTKView` in the window | D3D11 renders into a shared texture → D3D9Ex → WPF `D3DImage` (`Visuals/VisualizerView.cs`), so WPF lyrics and controls can draw on top |
+| Click-through glow `NSPanel`s | One layered, transparent, topmost window per monitor, drawn with a DirectComposition swap chain (`Visuals/Overlays.cs`) |
+| Core Audio process tap | WASAPI loopback capture (`Audio/SystemAudio.cs`) |
+| AppleScript / MediaRemote players | Windows media controls (SMTC) and the th-ch YouTube Music API (`Players/`) |
+| `AVAudioEngine` player | NAudio + TagLib (`Players/LocalPlayer.cs`) |
+| Menu bar extra | Tray icon (`UI/Tray.cs`) |
+
+The rest of `Core/`, `Audio/` (FFT, bands, beat detection, springs), `Lyrics/` and `Visuals/Palette.cs` are straight ports, and they keep the Mac's settings keys and defaults.
+
+## Shaders
+
+Compiling the visualizer shader takes about 10 seconds, so the app ships precompiled bytecode in `Aura/Visuals/Compiled/`, along with a hash of the HLSL source. If you edit `Shaders.hlsl`, the app sees the hash has changed and compiles on first run (and caches the result in `%LOCALAPPDATA%\Aura\shaders`). To refresh the shipped copies, run:
+
+```powershell
+dotnet build
+.\Aura\bin\Debug\net8.0-windows10.0.19041.0\Aura.exe --compile-shaders Aura\Visuals\Compiled
+dotnet build
+```
+
+## Developer switches
+
+| Argument | Effect |
+|---|---|
+| `--demo [cover.jpg]` | Plays a fake song with lyrics, with no players needed |
+| `--screenshot <dir or file.png> [--page NowPlaying\|Library\|Visualizer\|Glow\|Sources]` | Captures each page, then quits |
+| `--stills <dir>` | Renders every visualizer mode to PNG off-screen |
+| `--fullscreen` | Opens the full-screen visualizer at start |
+| `--selftest` | Checks LRC parsing, lyric timing and title cleanup, and writes `%LOCALAPPDATA%\Aura\selftest.txt` |
+| `--compile-shaders <dir>` | Writes the precompiled shaders |
+| `<files or folders>` | Adds them to the library and plays the first ("Open with Aura") |
+
+Logs go to `%LOCALAPPDATA%\Aura\aura.log`.
