@@ -652,7 +652,7 @@ enum ReferenceRenders {
                 enc.setRenderPipelineState(pipeline)
                 enc.setFragmentBytes(&u, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
                 enc.setFragmentBytes(&bands, length: MemoryLayout<Float>.stride * 64, index: 1)
-                enc.setFragmentTexture(art, index: 0)
+                enc.setFragmentTexture(art, index: 0); enc.setFragmentTexture(art, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
                 if let blit = cmd.makeBlitCommandEncoder() { blit.synchronize(resource: tex); blit.endEncoding() }
@@ -741,6 +741,648 @@ enum UICaptures {
                     exit(0)
                 }
             }
+        }
+    }
+}
+
+// MARK: Palette check (run with --palette-test <out.txt> [image paths…])
+
+enum PaletteTest {
+    static func runIfRequested() {
+        let a = CommandLine.arguments
+        guard let i = a.firstIndex(of: "--palette-test"), i + 1 < a.count else { return }
+        var log = ""
+        func describe(_ c: SIMD4<Float>) -> String {
+            let n = NSColor(srgbRed: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
+            return String(format: "%@ h%.0f° s%.2f b%.2f", n.hexString, n.hueComponent * 360, n.saturationComponent, n.brightnessComponent)
+        }
+        func synth(_ cols: [(NSColor, CGFloat)]) -> NSImage {
+            let img = NSImage(size: NSSize(width: 200, height: 200))
+            img.lockFocus()
+            var y: CGFloat = 0
+            for (c, frac) in cols { c.setFill(); NSRect(x: 0, y: y, width: 200, height: 200 * frac).fill(); y += 200 * frac }
+            img.unlockFocus()
+            return img
+        }
+        func hex(_ s: String) -> NSColor { NSColor(hex: s) }
+        // A sand-coloured desert cover with a little orange sun: should come out sand, not orange.
+        let sand = synth([(hex("#D9C4A0"), 0.45), (hex("#C2A47A"), 0.3), (hex("#8C7352"), 0.2), (hex("#E8701A"), 0.05)])
+        let vivid = synth([(hex("#2B1BFF"), 0.4), (hex("#FF2E88"), 0.35), (hex("#00D1FF"), 0.25)])
+        let gray = synth([(hex("#202020"), 0.5), (hex("#BDBDBD"), 0.5)])
+        var cases: [(String, NSImage)] = [("sand cover", sand), ("vivid cover", vivid), ("black & white cover", gray)]
+        for p in a.dropFirst(i + 2) { if let img = NSImage(contentsOfFile: p) { cases.append((URL(fileURLWithPath: p).lastPathComponent, img)) } }
+        for (name, img) in cases {
+            let p = PaletteExtractor.extract(from: img)
+            log += "\(name): \(describe(p.primary)) | \(describe(p.secondary)) | \(describe(p.accent))\n"
+            func sat(_ c: SIMD4<Float>) -> CGFloat { NSColor(srgbRed: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1).saturationComponent }
+            func hue(_ c: SIMD4<Float>) -> CGFloat { NSColor(srgbRed: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1).hueComponent * 360 }
+            if name == "sand cover" {
+                let ok = sat(p.primary) < 0.45 && (25...50).contains(hue(p.primary))
+                log += (ok ? "PASS" : "FAIL") + " sand stays sand (main colour muted tan, not orange)\n"
+            }
+            if name == "vivid cover" { log += (sat(p.primary) > 0.75 ? "PASS" : "FAIL") + " vivid stays vivid\n" }
+            if name == "black & white cover" { log += (sat(p.primary) < 0.1 ? "PASS" : "FAIL") + " grey stays grey\n" }
+        }
+        try? log.write(toFile: a[i + 1], atomically: true, encoding: .utf8)
+        exit(0)
+    }
+}
+
+// MARK: Lyric sync test (run with --synctest <out.txt>)
+// A synthetic song with a known "singer": centre-panned harmonic syllables with vowel formants, over a kick,
+// snare, hi-hats, bass and wide stereo pads. The lyrics file is deliberately shifted; auto-sync must find the
+// shift, and word mode must land words on the sung syllables.
+
+enum SyncTest {
+    struct SungWord { let text: String; let start: Double; let end: Double; var syllables: [(Double, Double)] = [] }
+
+    static func runIfRequested() {
+        let a = CommandLine.arguments
+        guard let i = a.firstIndex(of: "--synctest"), i + 1 < a.count else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            var log = ""
+            for (name, shift, intro, vocals) in [("lyrics 1.7 s late", 1.7, 0.0, true), ("lyrics 0.6 s early", -0.6, 0.0, true),
+                                                  ("video with 12 s longer intro", -12.0, 12.0, true), ("no vocals (instrumental)", 0.9, 0.0, false)] {
+                log += run(name: name, shift: shift, intro: intro, vocals: vocals)
+            }
+            try? log.write(toFile: a[i + 1], atomically: true, encoding: .utf8)
+            exit(0)
+        }
+    }
+
+    static let text = ["Under the paper moon we wander", "Counting the windows lighting one by one", "Hold the moment, never let it go",
+                       "Silver rivers running through the city", "Every heartbeat echoes in the dark", "We were dancing on the edge of morning",
+                       "Call my name and I will follow", "Golden echoes fading into blue", "Never wanted anything but this",
+                       "Painted skies are falling all around us", "Take my hand and run into the light", "Only you can make the silence sing",
+                       "Waiting for the summer to begin", "All the stars are listening tonight", "Breathe in slowly, let the music move you",
+                       "Somewhere in the distance there's a fire", "Stay a little longer by my side", "Morning comes and carries us away"]
+
+    struct Synth { let L: [Float]; let R: [Float]; let truthLines: [(Double, [SungWord])]; let hums: [(Double, Double)]; let length: Double; let lines: [LyricLine] }
+
+    /// A synthetic song: backing band plus a singer with breaths, held notes and hums, and its line-timed lyrics.
+    static func synth(shift: Double, intro: Double, vocals: Bool) -> Synth {
+        let sr = 48000.0
+        var rng = SystemRandomNumberGenerator()
+        func rnd(_ a: Double, _ b: Double) -> Double { Double.random(in: a...b, using: &rng) }
+        // Ground truth: when each word is actually sung.
+        // Like a real singer: breaths in the middle of lines, long held notes, and humming between lines.
+        var truthLines: [(Double, [SungWord])] = []
+        var hums: [(Double, Double)] = []
+        var t = 4.0 + intro
+        for line in text {
+            var wt = t
+            var words: [SungWord] = []
+            let parts = line.split(separator: " ").map(String.init)
+            let breathAfter = rnd(0, 1) < 0.4 ? Int.random(in: 1...max(1, parts.count - 2), using: &rng) : -1
+            let holdWord = rnd(0, 1) < 0.35 ? Int.random(in: 0..<parts.count, using: &rng) : -1
+            for (k, w) in parts.enumerated() {
+                let n = Int(LyricTimeline.syllables(w))
+                var sy: [(Double, Double)] = []
+                var st = wt
+                for si in 0..<max(1, n) {
+                    var d = rnd(0.2, 0.34)
+                    if k == holdWord && si == max(1, n) - 1 { d += rnd(0.6, 1.3) }
+                    sy.append((st, d)); st += d
+                }
+                words.append(SungWord(text: w, start: wt, end: st, syllables: sy))
+                wt = st + rnd(0.02, 0.09) + (w.hasSuffix(",") ? 0.3 : 0) + (k == breathAfter ? rnd(0.5, 1.0) : 0)
+            }
+            truthLines.append((t, words))
+            let gap = rnd(0.7, 2.8)
+            if gap > 1.4 && rnd(0, 1) < 0.5 { hums.append((wt + 0.15, min(gap - 0.5, rnd(0.6, 1.3)))) }
+            t = wt + gap
+        }
+        let length = t + 3
+        let total = Int(length * sr)
+        var L = [Float](repeating: 0, count: total), R = [Float](repeating: 0, count: total)
+        // Backing: 120 bpm.
+        let parts = Set((ProcessInfo.processInfo.environment["AURA_SYNC_PARTS"] ?? "kick,snare,hats,pads,bass").split(separator: ",").map(String.init))
+        let beat = 0.5
+        var b = 0.0
+        while b < length {
+            let s0 = Int(b * sr)
+            for k in 0..<Int(0.25 * sr) where s0 + k < total && parts.contains("kick") {   // kick
+                let x = Double(k) / sr
+                let v = Float(sin(2 * .pi * (55 + 90 * exp(-x * 30)) * x) * exp(-x * 9) * 0.55)
+                L[s0 + k] += v; R[s0 + k] += v
+            }
+            if Int(b / beat) % 2 == 1 && parts.contains("snare") {
+                for k in 0..<Int(0.18 * sr) where s0 + k < total {   // snare (centre noise)
+                    let v = Float(Double.random(in: -1...1, using: &rng) * exp(-Double(k) / sr * 22) * 0.35)
+                    L[s0 + k] += v; R[s0 + k] += v
+                }
+            }
+            for h in 0..<2 where parts.contains("hats") {   // hats, slightly wide
+                let hs = Int((b + Double(h) * 0.25) * sr)
+                for k in 0..<Int(0.05 * sr) where hs + k < total {
+                    let e = exp(-Double(k) / sr * 80) * 0.12
+                    L[hs + k] += Float(Double.random(in: -1...1, using: &rng) * e)
+                    R[hs + k] += Float(Double.random(in: -1...1, using: &rng) * e)
+                }
+            }
+            b += beat
+        }
+        let chords: [[Double]] = [[220, 277, 330], [196, 247, 294], [175, 220, 262], [165, 208, 247]]
+        for s in 0..<total {   // wide pads + centre bass
+            let x = Double(s) / sr
+            let c = chords[Int(x / 2) % 4]
+            var l = 0.0, r = 0.0
+            for (n, f) in c.enumerated() {
+                l += sin(2 * .pi * f * x + Double(n)) * 0.06 + sin(2 * .pi * f * 2.003 * x) * 0.02
+                r += sin(2 * .pi * f * 1.004 * x + Double(n) * 2.1) * 0.06 + sin(2 * .pi * f * 1.998 * x + 1) * 0.02
+            }
+            let bass = sin(2 * .pi * c[0] / 4 * x) * 0.18
+            L[s] += Float((parts.contains("pads") ? l : 0) + (parts.contains("bass") ? bass : 0))
+            R[s] += Float((parts.contains("pads") ? r : 0) + (parts.contains("bass") ? bass : 0))
+        }
+        if vocals {
+            let formants: [(Double, Double)] = [(700, 1200), (300, 2300), (500, 900), (400, 2000), (600, 1700)]
+            var syllableIndex = 0
+            var voiceParts: [(Double, Double, Bool)] = []   // start, duration, hum
+            for (_, words) in truthLines { for w in words { for (st, sd) in w.syllables { voiceParts.append((st, sd, false)) } } }
+            for (st, d) in hums { voiceParts.append((st, d, true)) }
+            do {
+                for (st, sd, hum) in voiceParts {
+                    do {
+                        let f0 = hum ? 220.0 : rnd(190, 290)
+                        let (f1, f2) = hum ? (300.0, 900.0) : formants[syllableIndex % formants.count]
+                        syllableIndex += 1
+                        let n = Int(sd * sr)
+                        let s0 = Int(st * sr)
+                        for k in 0..<n where s0 + k < total {
+                            let x = Double(k) / sr
+                            let env = min(1, x / (hum ? 0.15 : 0.025)) * min(1, (sd - x) / (hum ? 0.2 : 0.05)) * (hum ? 0.7 : 1)
+                            var v = 0.0
+                            for h in 1...12 {
+                                let fh = f0 * Double(h) * (1 + 0.006 * sin(2 * .pi * 5.5 * x))
+                                let g = exp(-pow((fh - f1) / 180, 2)) + 0.7 * exp(-pow((fh - f2) / 220, 2)) + 0.08
+                                v += sin(2 * .pi * fh * x) * g / Double(h).squareRoot()
+                            }
+                            let out = Float(v * env * 0.16)
+                            L[s0 + k] += out; R[s0 + k] += out
+                        }
+                    }
+                }
+            }
+        }
+        // The lyrics file: line times = truth + shift, with ±60 ms of human timing error. Line-level only.
+        let lines = truthLines.enumerated().map { (k, tl) in
+            LyricLine(id: k, time: max(0, tl.0 + shift + rnd(-0.06, 0.06)), text: tl.1.map(\.text).joined(separator: " "))
+        }
+        return Synth(L: L, R: R, truthLines: truthLines, hums: hums, length: length, lines: lines)
+    }
+
+    static func run(name: String, shift: Double, intro: Double, vocals: Bool) -> String {
+        let sr = 48000.0
+        if LyricTimeline.followDebug { FileHandle.standardError.write("[case] \(name)\n".data(using: .utf8)!) }
+        let syn = synth(shift: shift, intro: intro, vocals: vocals)
+        let truthLines = syn.truthLines, hums = syn.hums, length = syn.length, lines = syn.lines
+        let L = syn.L, R = syn.R
+        let total = L.count
+        _ = hums
+        let lyrics = Lyrics(lines: lines, plain: nil, source: "synctest-\(name)", timedDuration: intro > 0 ? length - intro : nil)
+        let key = LyricSync.hash("synctest|\(name)")
+        let tracker = VocalTracker.shared
+        tracker.reset()
+        let model = LyricTimeline.shared.model(for: lyrics, key: key, trackDuration: length)
+        tracker.setModel(nil)
+        // Stream the audio through the tracker, as the tap would.
+        var out = "\(name): song \(Int(length)) s, true offset \(String(format: "%+.2f", shift))\n"
+        var firstLock: Double? = nil
+        var estimate: Double? = nil
+        // Word display replayed live, ~94 times a second, from the audio heard so far (true offset, so this
+        // measures word following, not auto-sync). The lyrics view asks only about the line that's on.
+        let o = shift
+        let lead = 0.06
+        var litAt: [[Double?]] = truthLines.map { [Double?](repeating: nil, count: $0.1.count) }
+        var wasLit: [[Bool]] = truthLines.map { [Bool](repeating: false, count: $0.1.count) }
+        var flickers = 0
+        var callTime = 0.0, calls = 0
+        // Motion: the lit front (sum of word fills) per update.
+        var lastFront: (Int, Double)? = nil
+        var pops = 0, maxStep = 0.0, restarts = 0, stillTicks = 0, ticks = 0
+        var litStart: [String: Double] = [:]
+        var startMoves = 0
+        let chunk = 512
+        var s = 0
+        var nextCheck = 8.0 + intro
+        while s < total {
+            let n = min(chunk, total - s)
+            L.withUnsafeBufferPointer { lp in R.withUnsafeBufferPointer { rp in
+                tracker.feed(left: lp.baseAddress! + s, right: rp.baseAddress! + s, frames: n, stride: 1, sampleRate: sr,
+                             source: .local, songTime: Double(s + n) / sr, key: key)
+            } }
+            s += n
+            let now = Double(s) / sr
+            let lt = now + lead + o
+            if vocals, let li = lyrics.index(at: lt) {
+                SongClock.shared.set(key: key, position: now, at: CACurrentMediaTime(), playing: true)
+                let c0 = CACurrentMediaTime()
+                let live = LyricTimeline.shared.words(lyrics, li, mode: .word, time: lt, offset: o, key: key)
+                callTime += CACurrentMediaTime() - c0; calls += 1
+                let front = live.reduce(0.0) { $0 + LyricTimeline.lit($1, at: lt) }
+                if let (pl, pf) = lastFront, pl == li {
+                    let d = front - pf
+                    ticks += 1
+                    maxStep = max(maxStep, d)
+                    if d > 0.25 { pops += 1 }
+                    if d < 0.002 { stillTicks += 1 } else { if stillTicks >= 15 && d > 0.04 { restarts += 1 }; stillTicks = 0 }
+                }
+                lastFront = (li, front)
+                for (k, w) in live.enumerated() where LyricTimeline.lit(w, at: lt) > 0 {
+                    let id = "\(li).\(k)"
+                    if let s0 = litStart[id], abs(s0 - w.start) > 0.001 { startMoves += 1 }
+                    litStart[id] = w.start
+                }
+                for k in 0..<min(live.count, litAt[li].count) {
+                    let lit = LyricTimeline.lit(live[k], at: lt) > 0.01
+                    if lit && litAt[li][k] == nil { litAt[li][k] = lt }
+                    if wasLit[li][k] && !lit {
+                        flickers += 1
+                        FileHandle.standardError.write(String(format: "[flicker] %@ line %d word %d at %.3f start %.3f end %.3f\n", name, li, k, lt, live[k].start, live[k].end).data(using: .utf8)!)
+                    }
+                    wasLit[li][k] = lit
+                }
+            }
+            if now >= nextCheck {
+                nextCheck += 1.5
+                if let r = VocalTracker.estimateOffset(frames: tracker.framesFor(key: key, since: now - 75), model: model) {
+                    if firstLock == nil { firstLock = now; estimate = r.offset }
+                    else if let e = estimate, abs(r.offset - e) > 0.07 { estimate = e + (r.offset - e) * 0.5 }
+                }
+            }
+        }
+        let vocalStart = truthLines.first!.0
+        // Diagnostics: does the onset detector hear syllables (not drums)?
+        var sylStarts: [Double] = []
+        for (_, words) in truthLines { for w in words { let n = max(1, Int(LyricTimeline.syllables(w.text))); for k in 0..<n { sylStarts.append(w.start + (w.end - w.start) * Double(k) / Double(n)) } } }
+        let peaks = tracker.onsets(key: key, from: 0, to: length, limit: 100_000)
+        let hit = sylStarts.filter { st in peaks.contains { abs($0 - st) < 0.05 } }.count
+        let wordHit = truthLines.flatMap(\.1).filter { w in peaks.contains { abs($0 - w.start) < 0.05 } }.count
+        let truePeaks = peaks.filter { p in sylStarts.contains { abs($0 - p) < 0.05 } }.count
+        let det = tracker.peakDetails(key: key)
+        let sylHeard = tracker.syllableStarts(key: key)
+        for win in [0.04, 0.07] {
+            let both = sylHeard.filter { d in peaks.contains { abs($0 - d) < win } }
+            out += "     dip+onset within \(win): \(both.count) heard, \(sylStarts.filter { st in both.contains { abs($0 - st) < 0.06 } }.count)/\(sylStarts.count) syllables, \(both.filter { p in !sylStarts.contains { abs($0 - p) < 0.06 } }.count) false\n"
+        }
+        do {
+            let allSyl = truthLines.flatMap { $0.1.flatMap(\.syllables) }
+            let falseDips = sylHeard.filter { p in !sylStarts.contains { abs($0 - p) < 0.06 } }
+            let inHeld = falseDips.filter { p in allSyl.contains { $0.1 > 0.5 && p > $0.0 && p < $0.0 + $0.1 } }.count
+            let inSung = falseDips.filter { p in allSyl.contains { p > $0.0 - 0.1 && p < $0.0 + $0.1 + 0.1 } }.count
+            let inHum = falseDips.filter { p in hums.contains { p > $0.0 - 0.1 && p < $0.0 + $0.1 + 0.1 } }.count
+            out += "     false dips: \(inHeld) inside held notes, \(inSung - inHeld) around other syllables, \(inHum) in hums, \(falseDips.count - inSung - inHum) elsewhere\n"
+        }
+        out += "     voice dips: \(sylHeard.count) heard, \(sylStarts.filter { st in sylHeard.contains { abs($0 - st) < 0.06 } }.count)/\(sylStarts.count) syllables, \(sylHeard.filter { p in !sylStarts.contains { abs($0 - p) < 0.06 } }.count) false\n"
+        func q(_ x: [Float]) -> String { let s = x.sorted(); return s.isEmpty ? "-" : String(format: "p10 %.3f med %.3f p90 %.3f", s[s.count / 10], s[s.count / 2], s[s.count * 9 / 10]) }
+        out += "     raw onset of true peaks: \(q(det.filter { p in sylStarts.contains { abs($0 - p.t) < 0.05 } }.map(\.raw))) | false: \(q(det.filter { p in !sylStarts.contains { abs($0 - p.t) < 0.05 } }.map(\.raw)))\n"
+        out += "     z of true peaks: \(q(det.filter { p in sylStarts.contains { abs($0 - p.t) < 0.05 } }.map(\.strength))) | false: \(q(det.filter { p in !sylStarts.contains { abs($0 - p.t) < 0.05 } }.map(\.strength)))\n"
+        out += "     onset peaks \(peaks.count): \(hit)/\(sylStarts.count) syllables heard, \(wordHit)/\(truthLines.flatMap(\.1).count) word starts, \(peaks.count - truePeaks) false\n"
+        if !vocals {
+            out += (estimate == nil ? "PASS" : "FAIL") + " no false sync without a singer" + (estimate.map { String(format: " (guessed %+.2f)", $0) } ?? "") + "\n"
+            return out + "\n"
+        }
+        if let e = estimate, let f = firstLock {
+            let ok = abs(e - shift) < 0.12
+            out += (ok ? "PASS" : "FAIL") + String(format: " auto-sync found %+.2f s (error %.2f s), locked %.0f s after singing began\n", e, abs(e - shift), f - vocalStart)
+        } else {
+            out += "FAIL auto-sync never became confident\n"
+        }
+        var snapErr: [Double] = [], estErr: [Double] = [], early = 0, missed = 0, signed: [Double] = []
+        var afterBreath: [Double] = []
+        for (li, tl) in truthLines.enumerated() {
+            let est = LyricTimeline.shared.estimatedWords(lyrics, li)
+            for (k, w) in tl.1.enumerated() where k < est.count {
+                let truth = w.start + o
+                if let x = litAt[li][k] {
+                    snapErr.append(abs(x - truth)); signed.append(x - truth)
+                    if x < truth - 0.35 { early += 1 }
+                    if k > 0, w.start - tl.1[k - 1].end > 0.45 { afterBreath.append(x - truth) }
+                } else { missed += 1 }
+                estErr.append(abs(est[k].start - truth))
+            }
+        }
+        SongClock.shared.set(key: 0, position: 0, at: CACurrentMediaTime(), playing: false)
+        func within(_ e: [Double], _ x: Double) -> Double { Double(e.filter { $0 <= x }.count) / Double(max(1, e.count)) * 100 }
+        func median(_ e: [Double]) -> Double { e.sorted()[e.count / 2] }
+        let wordCount = estErr.count
+        out += String(format: "     words within 0.15 s of the singer: %.0f%% listening (median error %.2f s) vs %.0f%% from the text alone (median %.2f s)\n",
+                      within(snapErr, 0.15), median(snapErr), within(estErr, 0.15), median(estErr))
+        out += String(format: "     lit >0.35 s before sung: %d/%d · never lit while on screen: %d · flicker (lit word went dark): %d · after a breath: median %+.2f s (%d words) · %.3f ms per update\n",
+                      early, wordCount, missed, flickers, afterBreath.isEmpty ? 0 : afterBreath.sorted()[afterBreath.count / 2], afterBreath.count, callTime / Double(max(1, calls)) * 1000)
+        out += String(format: "     motion: %d pops (>0.25 word in one update), biggest step %.2f words, %d abrupt restarts, %d lit-word start changes\n", pops, maxStep, restarts, startMoves)
+        out += (pops <= 3 && startMoves == 0 ? "PASS" : "FAIL") + " the highlight moves smoothly\n"
+        out += String(format: "     timing bias (median lit − sung): %+.2f s · within 0.25 s: %.0f%%\n", signed.isEmpty ? 0 : median(signed), within(snapErr, 0.25))
+        let better = median(snapErr) <= median(estErr) * 0.75 && median(snapErr) <= 0.24
+        out += (better ? "PASS" : "FAIL") + " following the singer clearly beats guessing from the text (median ≤ 0.24 s)\n"
+        out += (flickers == 0 ? "PASS" : "FAIL") + " no flicker\n"
+        if LyricTimeline.followDebug {
+            for (li, tl) in truthLines.enumerated() {
+                let sylCount = tl.1.reduce(0) { $0 + $1.syllables.count }
+                let sungTime = tl.1.reduce(0.0) { $0 + $1.syllables.reduce(0.0) { $0 + $1.1 } }
+                FileHandle.standardError.write(String(format: "[truthpace] line %d syl %d sung %.2f span %.2f\n", li, sylCount, sungTime, (tl.1.last?.end ?? 0) - (tl.1.first?.start ?? 0)).data(using: .utf8)!)
+                FileHandle.standardError.write(("[truth] line \(li) lyric \(String(format: "%.2f", lines[li].time)): " + tl.1.enumerated().map { k, w in
+                    String(format: "%@ %.2f-%.2f lit %@", w.text, w.start + o, w.end + o, litAt[li][k].map { String(format: "%.2f", $0) } ?? "-") }.joined(separator: " | ") + "\n").data(using: .utf8)!)
+            }
+        }
+        out += (Double(early) <= Double(wordCount) * 0.17 ? "PASS" : "FAIL") + " words don't run ahead through pauses and held notes (≤ 17% early; was 18–31%)\n\n"
+        return out
+    }
+}
+
+// MARK: Transition capture (run with --transition-capture [--viz-page]; prints CAPTURE <window> <name> lines)
+
+final class TwoSongMockSource: MediaSource {
+    let kind = SourceKind.youtubeMusic
+    var isEnabled: Bool { true }
+    var song = 0
+    private let started = Date()
+    private let covers = ["/System/Library/Desktop Pictures/.thumbnails/Big Sur Coastline.heic",
+                          "/System/Library/Desktop Pictures/.thumbnails/Dome Dark.heic"]
+    func poll() -> PlaybackSnapshot? {
+        let t = TrackInfo(id: "two:\(song)", title: song == 0 ? "Paper Moon" : "Silver Rivers", artist: "Mock Artist",
+                          album: "Album \(song)", duration: 200)
+        // Positions inside a sung line, so lyrics are mid-flow when the switch happens.
+        return PlaybackSnapshot(source: kind, track: t, isPlaying: true, position: 12 + Date().timeIntervalSince(started).truncatingRemainder(dividingBy: 1))
+    }
+    func artwork(for track: TrackInfo) -> Data? {
+        let i = track.id == "two:1" ? 1 : 0
+        guard let img = NSImage(contentsOfFile: covers[i]), let tiff = img.tiffRepresentation else { return nil }
+        return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+    }
+    func playPause() {}
+    func next() {}
+    func previous() {}
+    func seek(to seconds: Double) {}
+}
+
+enum TransitionCapture {
+    static func runIfRequested() {
+        guard CommandLine.arguments.contains("--transition-capture") else { return }
+        let mock = TwoSongMockSource()
+        LyricsService.testProvider = { t in
+            let words = t.id == "two:0"
+                ? ["Under the paper moon we wander", "Counting the windows one by one", "Hold the moment, never let it go", "Every heartbeat echoes in the dark"]
+                : ["Silver rivers running through the city", "Golden echoes fading into blue", "Take my hand and run into the light", "Morning comes and carries us away"]
+            return Lyrics(lines: (0..<40).map { LyricLine(id: $0, time: Double($0) * 3.0, text: words[$0 % 4]) }, plain: nil, source: "test")
+        }
+        NowPlayingCenter.shared.useOnlySourceForTesting(mock)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.windows.filter { !($0 is NSPanel) }.forEach { $0.orderOut(nil) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            guard let screen = NSScreen.main else { return }
+            let size = CGSize(width: 1180, height: 760)
+            let w = NSWindow(contentRect: NSRect(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.midY - size.height / 2,
+                                                 width: size.width, height: size.height),
+                             styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.isReleasedWhenClosed = false
+            w.collectionBehavior = [.moveToActiveSpace]
+            w.contentView = NSHostingView(rootView: MainView().environmentObject(NowPlayingCenter.shared)
+                .environmentObject(AppSettings.shared).tracksWindowVisibility())
+            w.orderFrontRegardless()
+            func cap(_ name: String) { print("CAPTURE \(w.windowNumber) \(name)"); fflush(stdout) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                cap("a-before.png")
+                mock.song = 1
+                for (k, d) in [0.55, 0.85, 1.2, 1.7, 3.5].enumerated() {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + d) { cap("b-\(k)-\(Int(d * 1000))ms.png") }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { exit(0) }
+            }
+        }
+    }
+}
+
+// MARK: Live word demo (--word-demo [--viz-page]): plays the synthetic singer into the real app and measures the view.
+
+final class SynthSongSource: MediaSource {
+    let kind = SourceKind.youtubeMusic
+    var isEnabled: Bool { true }
+    let started = Date()
+    let length: Double
+    init(length: Double) { self.length = length }
+    func poll() -> PlaybackSnapshot? {
+        let t = TrackInfo(id: "worddemo", title: "Paper Moon (demo)", artist: "Aura Test Singer", album: "Demo", duration: length)
+        return PlaybackSnapshot(source: kind, track: t, isPlaying: true, position: Date().timeIntervalSince(started))
+    }
+    func artwork(for track: TrackInfo) -> Data? { nil }
+    func playPause() {}
+    func next() {}
+    func previous() {}
+    func seek(to seconds: Double) {}
+}
+
+/// Records what the active lyric line looked like on each rendered frame.
+enum FrameProbe {
+    static var active = false
+    static var frames: [(wall: CFTimeInterval, line: Int, front: Double)] = []
+    static func mark(line: Int, words: [LyricWord], time: Double) {
+        guard active else { return }
+        frames.append((CACurrentMediaTime(), line, words.reduce(0.0) { $0 + LyricTimeline.lit($1, at: time) }))
+    }
+}
+
+enum WordDemo {
+    static func runIfRequested() {
+        guard CommandLine.arguments.contains("--word-demo") else { return }
+        let syn = SyncTest.synth(shift: 0, intro: 0, vocals: true)
+        let source = SynthSongSource(length: syn.length)
+        LyricsService.testProvider = { _ in Lyrics(lines: syn.lines, plain: nil, source: "worddemo") }
+        NowPlayingCenter.shared.useOnlySourceForTesting(source)
+        // Feed the singer to the vocal tracker in real time, as the system audio tap would.
+        let feedQ = DispatchQueue(label: "worddemo.feed", qos: .userInteractive)
+        var fed = 0
+        let timer = DispatchSource.makeTimerSource(queue: feedQ)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(10))
+        timer.setEventHandler {
+            let upTo = min(syn.L.count, Int(Date().timeIntervalSince(source.started) * 48000))
+            guard upTo > fed else { return }
+            syn.L.withUnsafeBufferPointer { lp in syn.R.withUnsafeBufferPointer { rp in
+                VocalTracker.shared.feed(left: lp.baseAddress! + fed, right: rp.baseAddress! + fed, frames: upTo - fed, stride: 1,
+                                         sampleRate: 48000, source: .local)
+            } }
+            fed = upTo
+        }
+        timer.resume()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.windows.filter { !($0 is NSPanel) }.forEach { $0.orderOut(nil) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard let screen = NSScreen.main else { return }
+            let size = CGSize(width: 1180, height: 760)
+            let w = NSWindow(contentRect: NSRect(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.midY - size.height / 2,
+                                                 width: size.width, height: size.height),
+                             styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.isReleasedWhenClosed = false
+            w.collectionBehavior = [.moveToActiveSpace]
+            w.contentView = NSHostingView(rootView: MainView().environmentObject(NowPlayingCenter.shared)
+                .environmentObject(AppSettings.shared).tracksWindowVisibility())
+            w.orderFrontRegardless()
+            FrameProbe.active = true
+            let tl = syn.truthLines
+            // Burst of window captures over a few lines, while singing.
+            let capStart = (tl[2].0) - 0.3
+            for k in 0..<(ProcessInfo.processInfo.environment["AURA_NO_CAPTURE"] != nil ? 0 : 40) {
+                let at = capStart + Double(k) * 0.12
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, at - Date().timeIntervalSince(source.started))) {
+                    print(String(format: "CAPTURE %d f%02d-%05.2f.png", w.windowNumber, k, Date().timeIntervalSince(source.started))); fflush(stdout)
+                }
+            }
+            let stopAt = tl[min(tl.count - 1, 9)].0
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(5, stopAt - Date().timeIntervalSince(source.started))) {
+                FrameProbe.active = false
+                report(syn: syn)
+                exit(0)
+            }
+        }
+    }
+
+    static func report(syn: SyncTest.Synth) {
+        let f = FrameProbe.frames
+        guard f.count > 10 else { print("REPORT no frames"); return }
+        var gaps: [Double] = []
+        for k in 1..<f.count { gaps.append((f[k].wall - f[k - 1].wall) * 1000) }
+        let sorted = gaps.sorted()
+        let hitches = gaps.filter { $0 > 25 }.count
+        var pops = 0, maxStep = 0.0, back = 0, popsOnHitch = 0
+        for k in 1..<f.count where f[k].line == f[k - 1].line {
+            let d = f[k].front - f[k - 1].front
+            maxStep = max(maxStep, d)
+            if d > 0.2 { pops += 1; if gaps[k - 1] > 25 { popsOnHitch += 1 } else { print(String(format: "POP at %.2f line %d step %.2f gap %.1f", f[k].wall - f[0].wall, f[k].line, d, gaps[k - 1])) } }
+            if d < -0.001 { back += 1 }
+        }
+        print(String(format: "REPORT frames %d · frame interval median %.1f ms, p95 %.1f ms, max %.1f ms · hitches (>25 ms) %d (%.1f%%)",
+                     f.count, sorted[sorted.count / 2], sorted[sorted.count * 95 / 100], sorted.last!, hitches, Double(hitches) / Double(gaps.count) * 100))
+        print(String(format: "REPORT highlight: %d pops (>0.2 word in one frame; %d on a slow frame), biggest step %.2f words, %d steps backwards", pops, popsOnHitch, maxStep, back))
+        fflush(stdout)
+    }
+}
+
+
+// MARK: --yt-title-test <out>: how YouTube video titles become artist + song.
+enum YouTubeTitleTest {
+    static func runIfRequested() {
+        let a = CommandLine.arguments
+        guard let i = a.firstIndex(of: "--yt-title-test"), i + 1 < a.count else { return }
+        let cases: [(String, String, String, String)] = [
+            ("Drake - Solar Eclipse (Official Audio)", "DrakeVEVO", "Solar Eclipse", "Drake"),
+            ("The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO", "Blinding Lights", "The Weeknd"),
+            ("Blinding Lights", "The Weeknd - Topic", "Blinding Lights", "The Weeknd"),
+            ("PARTYNEXTDOOR - N Love [Lyrics]", "Lyrical Lemonade", "N Love", "PARTYNEXTDOOR"),
+            ("Billie Eilish – BIRDS OF A FEATHER (Official Music Video)", "BillieEilishVEVO", "BIRDS OF A FEATHER", "Billie Eilish"),
+            ("SZA - Snooze (Audio)", "SZAVEVO", "Snooze", "SZA"),
+            ("Kendrick Lamar - Not Like Us | Official Video", "KendrickLamarVEVO", "Not Like Us", "Kendrick Lamar"),
+            ("\"Hotline Bling\" Lyrics", "Drake", "Hotline Bling", "Drake"),
+        ]
+        var out = "", pass = 0
+        for c in cases {
+            let r = YouTubeMusicSource.songFromVideo(title: c.0, channel: c.1)
+            let ok = r.title == c.2 && r.artist == c.3
+            if ok { pass += 1 }
+            out += (ok ? "ok   " : "FAIL ") + "\(c.0) [\(c.1)] → \(r.title) / \(r.artist)\n"
+        }
+        out += (pass == cases.count ? "PASS" : "FAIL") + " \(pass)/\(cases.count) titles\n"
+        try? out.write(toFile: a[i + 1], atomically: true, encoding: .utf8)
+        if ProcessInfo.processInfo.environment["AURA_YT_FETCH"] != nil {
+            for (t, ch, d) in [("The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO", 262.5),
+                               ("Drake - Hotline Bling", "DrakeVEVO", 296.0),
+                               ("SZA - Snooze (Audio)", "SZAVEVO", 201.0)] {
+                let (title, artist) = YouTubeMusicSource.songFromVideo(title: t, channel: ch)
+                let l = LyricsService.fetch(for: TrackInfo(id: "ytv:test", title: title, artist: artist, album: "", duration: d))
+                out += "fetch \(title) / \(artist) (\(Int(d)) s): " + (l.map { "\($0.lines.count) synced lines, lyrics length \($0.timedDuration.map { String(Int($0)) } ?? "?") s, video-length mismatch → auto-sync: \($0.fromVideo)" } ?? "none") + "\n"
+            }
+            try? out.write(toFile: a[i + 1], atomically: true, encoding: .utf8)
+        }
+        if let dir = ProcessInfo.processInfo.environment["AURA_DUMP_YT"] {
+            for video in [false, true] {
+                for (name, text) in YouTubeMusicSource(video: video).debugScripts() {
+                    try? text.write(toFile: dir + "/\(video ? "video" : "music")-\(name).txt", atomically: true, encoding: .utf8)
+                }
+            }
+        }
+        exit(0)
+    }
+}
+
+
+// MARK: --video-demo: a YouTube music video playing as the current track, shown in the real Now Playing page.
+final class VideoMockSource: MediaSource {
+    let kind = SourceKind.youtube
+    var isEnabled: Bool { true }
+    var started = Date().addingTimeInterval(-40)
+    var paused: Double? = nil
+    func poll() -> PlaybackSnapshot? {
+        let t = TrackInfo(id: "ytv:4NRXx6U8ABQ", title: "Blinding Lights", artist: "The Weeknd", album: "", duration: 262.5,
+                          artworkURL: URL(string: "https://i.ytimg.com/vi/4NRXx6U8ABQ/hqdefault.jpg"))
+        let pos = paused ?? Date().timeIntervalSince(started)
+        if ProcessInfo.processInfo.environment["AURA_TAB_JITTER"] != nil { Thread.sleep(forTimeInterval: Double.random(in: 0.02...0.3)) }
+        return PlaybackSnapshot(source: kind, track: t, isPlaying: paused == nil, position: pos, detail: "Test")
+    }
+    func artwork(for track: TrackInfo) -> Data? { nil }
+    func playPause() {}
+    func next() {}
+    func previous() {}
+    func seek(to seconds: Double) { started = Date().addingTimeInterval(-seconds) }
+}
+
+enum VideoDemo {
+    static func runIfRequested() {
+        guard CommandLine.arguments.contains("--video-demo") else { return }
+        let source = VideoMockSource()
+        NowPlayingCenter.shared.useOnlySourceForTesting(source)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.windows.filter { !($0 is NSPanel) }.forEach { $0.orderOut(nil) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard let screen = NSScreen.main else { return }
+            let size = CGSize(width: 1180, height: 760)
+            // A panel that shows over whatever is on screen, even another app in full screen.
+            let w = OverlayPanel(frame: NSRect(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.midY - size.height / 2,
+                                               width: size.width, height: size.height), level: .floating)
+            w.isOpaque = true
+            w.backgroundColor = .black
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: MainView().environmentObject(NowPlayingCenter.shared)
+                .environmentObject(AppSettings.shared).tracksWindowVisibility())
+            w.level = .floating   // stay visible even while other apps are in front, so WebKit doesn't throttle it
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]   // on whichever Space is showing
+            w.orderFrontRegardless()
+            for k in 0..<12 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3 + Double(k) * 1.5) {
+                    print(String(format: "CAPTURE %d v%02d.png", w.windowNumber, k)); fflush(stdout)
+                }
+            }
+            for k in [6.0, 9.0, 14.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + k) {
+                    MusicVideo.shared.debugSnapshot { img, size in
+                        guard let img, let t = img.tiffRepresentation else { return }
+                        let path = NSTemporaryDirectory() + "aura-video-\(Int(k)).png"
+                        try? NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                        print("SNAP \(path) view \(Int(size.width))x\(Int(size.height))"); fflush(stdout)
+                    }
+                }
+            }
+            // A seek in the "browser" at 12 s, a pause at 16 s, resume at 18 s.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                let above = (CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], CGWindowID(w.windowNumber)) as? [[String: Any]]) ?? []
+                for info in above {
+                    let b = info[kCGWindowBounds as String] as? [String: Any] ?? [:]
+                    print("ABOVE owner=\(info[kCGWindowOwnerName as String] ?? "?") layer=\(info[kCGWindowLayer as String] ?? "?") alpha=\(info[kCGWindowAlpha as String] ?? "?") bounds=\(b["Width"] ?? 0)x\(b["Height"] ?? 0) name=\(info[kCGWindowName as String] ?? "")")
+                }
+                print("SELF onscreen=\(w.isOnActiveSpace) occlusionVisible=\(w.occlusionState.contains(.visible)) screen=\(String(describing: w.screen?.localizedName))")
+                fflush(stdout)
+            }
+            let events = ProcessInfo.processInfo.environment["AURA_DEMO_STEADY"] == nil
+            if events { DispatchQueue.main.asyncAfter(deadline: .now() + 12) { source.seek(to: 120); print("EVENT seek to 120"); fflush(stdout) } }
+            if events { DispatchQueue.main.asyncAfter(deadline: .now() + 16) { source.paused = Date().timeIntervalSince(source.started); print("EVENT pause"); fflush(stdout) } }
+            if events { DispatchQueue.main.asyncAfter(deadline: .now() + 18) {
+                if let p = source.paused { source.started = Date().addingTimeInterval(-p) }
+                source.paused = nil; print("EVENT resume"); fflush(stdout)
+            } }
+            let len = Double(ProcessInfo.processInfo.environment["AURA_DEMO_SECONDS"] ?? "") ?? 22
+            DispatchQueue.main.asyncAfter(deadline: .now() + len) { print(MusicVideo.shared.debugReport()); fflush(stdout); exit(0) }
         }
     }
 }

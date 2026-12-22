@@ -103,6 +103,7 @@ private struct TimedWord {
     let text: String
     let start: Double
     let end: Double
+    var fill: Double? = nil
 }
 
 private func smooth01(_ x: Double) -> Double {
@@ -136,20 +137,30 @@ private func wander(_ t: Double, _ seed: Double) -> Double {
     sin(t * (0.31 + seed * 0.2) + seed * 11) * 0.6 + sin(t * (0.53 + seed * 0.17) + seed * 5) * 0.4
 }
 
-/// LRC only times lines, so words are spread across the line by length; longer words take longer.
-private func timedWords(_ lines: [LyricLine], _ i: Int) -> [TimedWord] {
-    let line = lines[i]
-    let parts = line.text.split(separator: " ").map(String.init)
-    guard !parts.isEmpty else { return [] }
-    let next = i + 1 < lines.count ? lines[i + 1].time : line.time + 4
-    let chars = parts.reduce(0) { $0 + $1.count + 1 }
-    let span = min(max(0.6, next - line.time) * 0.88, max(1.2, Double(chars) * 0.075))
-    var acc = 0
-    return parts.map { w in
-        let s = line.time + span * Double(acc) / Double(chars)
-        acc += w.count + 1
-        let e = line.time + span * Double(acc) / Double(chars)
-        return TimedWord(text: w, start: s, end: e)
+/// Keeps the outgoing song's lyrics for a moment so the visualizer can cross-fade them into the next song's.
+final class StageLyricsFade {
+    static let shared = StageLyricsFade()
+    private(set) var current: Lyrics?
+    private(set) var previous: Lyrics?
+    private(set) var previousTime: Double = 0
+    private(set) var changedAt: Double = -100
+    private var currentID: String?
+    private var lastTime: Double = 0
+
+    func update(_ l: Lyrics?, time: Double, now: Double) {
+        let id = l.map(LyricTimeline.identity)
+        if id != currentID {
+            if let c = current { previous = c; previousTime = lastTime }
+            current = l
+            currentID = id
+            changedAt = now
+        }
+        lastTime = time
+    }
+
+    func progress(now: Double) -> Double {
+        let x = max(0, min(1, (now - changedAt) / 0.8))
+        return x * x * (3 - 2 * x)
     }
 }
 
@@ -162,7 +173,7 @@ struct StageLyricsView: View {
     var body: some View {
         let style = settings.stageLyricsStyle
         Group {
-            if style == .off || center.lyrics?.isSynced != true {
+            if style == .off {
                 Color.clear
             } else if style == .classic {
                 GeometryReader { geo in
@@ -183,18 +194,31 @@ struct StageLyricsView: View {
 private struct KineticLyrics: View {
     @EnvironmentObject var center: NowPlayingCenter
     @EnvironmentObject var settings: AppSettings
+    @ObservedObject private var video = MusicVideo.shared
     let style: StageLyricsStyle
 
     var body: some View {
         let font = settings.lyricsFont
-        LiveTimeline(minimumInterval: 1.0 / Double(NSScreen.main?.maximumFramesPerSecond ?? 60)) { tl in
+        LiveTimeline(minimumInterval: 1.0 / Double(min(NSScreen.main?.maximumFramesPerSecond ?? 60, video.showing ? MusicVideoBudget.cap : 1000))) { tl in
             Canvas(rendersAsynchronously: false) { ctx, size in
-                guard let lyr = center.lyrics else { return }
-                KineticPainter(style: style, font: font, lyrics: lyr, time: center.lyricsTime,
-                               wall: tl.date.timeIntervalSinceReferenceDate,
-                               kick: Double(Motion.shared.sample().kick), colors: center.palette.colors,
-                               sizeScale: settings.stageLyricsScale)
-                    .draw(&ctx, size)
+                let wall = tl.date.timeIntervalSinceReferenceDate
+                let fade = StageLyricsFade.shared
+                fade.update(center.lyrics?.isSynced == true ? center.lyrics : nil, time: center.lyricsTime, now: wall)
+                let p = fade.progress(now: wall)
+                let kick = Double(Motion.shared.sample().kick)
+                // The previous song's lyrics carry on drifting out while the new ones arrive.
+                if p < 1, let old = fade.previous {
+                    KineticPainter(style: style, font: font, lyrics: old, time: fade.previousTime + (wall - fade.changedAt),
+                                   wall: wall, kick: kick, colors: center.palette.colors, sizeScale: settings.stageLyricsScale,
+                                   timing: settings.lyricsTiming, fade: 1 - p)
+                        .draw(&ctx, size)
+                }
+                if let lyr = fade.current {
+                    KineticPainter(style: style, font: font, lyrics: lyr, time: center.lyricsTime,
+                                   wall: wall, kick: kick, colors: center.palette.colors, sizeScale: settings.stageLyricsScale,
+                                   timing: settings.lyricsTiming, offset: LyricSync.shared.offset(), key: center.lyricsKeyHash, fade: p)
+                        .draw(&ctx, size)
+                }
             }
             .drawingGroup()   // rasterise on the GPU in one pass
         }
@@ -228,6 +252,17 @@ struct KineticPainter {
     let kick: Double
     let colors: [Color]
     var sizeScale: Double = 1
+    var timing: LyricsTimingMode = .word
+    var offset: Double = 0
+    var key: Int? = nil
+    /// Overall opacity, for cross-fading between songs.
+    var fade: Double = 1
+
+    /// When each word of line i lights up (line mode: all together), from the shared timing engine.
+    private func timedWords(_ lines: [LyricLine], _ i: Int) -> [TimedWord] {
+        LyricTimeline.shared.words(lyrics, i, mode: timing, time: time, offset: offset, key: key)
+            .map { TimedWord(text: $0.text, start: $0.start, end: $0.end, fill: $0.fill) }
+    }
 
     private struct Placed {
         let text: GraphicsContext.ResolvedText
@@ -288,11 +323,11 @@ struct KineticPainter {
     }
 
     private func litAmount(_ w: TimedWord) -> Double {
-        smooth01((time - w.start) / max(0.05, w.end - w.start))
+        LyricTimeline.lit(LyricWord(text: w.text, start: w.start, end: w.end, fill: w.fill), at: time)
     }
 
     func draw(_ ctx: inout GraphicsContext, _ size: CGSize) {
-        guard lyrics.isSynced, size.width > 40, size.height > 40 else { return }
+        guard lyrics.isSynced, size.width > 40, size.height > 40, fade > 0.003 else { return }
         let lines = lyrics.lines
         let cur = lyrics.index(at: time) ?? -1
         guard cur >= 0 else { return }
@@ -309,7 +344,7 @@ struct KineticPainter {
         }
 
         func paint(_ c: inout GraphicsContext, _ p: Placed, at pt: CGPoint, scale: Double, angle: Double, opacity: Double, blur: Double, lit: Double) {
-            let o = min(1, opacity) * (0.42 + 0.58 * lit)
+            let o = min(1, opacity) * (0.42 + 0.58 * lit) * fade
             guard o > 0.004, scale > 0.01 else { return }
             var w = c
             w.opacity = o

@@ -208,6 +208,7 @@ struct VisualizerPage: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             VisualizerView(intensity: 1).ignoresSafeArea()
+            MusicVideoStage()
             StageLyricsView()
             VisualizerControlBar(onFullscreen: { VisualizerWindowController.shared.show() })
                 .onHover { idle.hovering = $0 }

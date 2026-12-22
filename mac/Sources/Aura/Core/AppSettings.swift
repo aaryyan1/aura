@@ -168,12 +168,19 @@ final class AppSettings: ObservableObject {
     @Pref("floatingLyrics") var floatingLyrics = false
     @Pref("floatingLyricsPosition") var floatingLyricsPositionRaw = LyricsPosition.bottom.rawValue
     @Pref("floatingLyricsSize") var floatingLyricsSize: Double = 30
-    @Pref("lyricsOffset") var lyricsOffset: Double = 0
+    @Pref("lyricsOffset") var lyricsOffset: Double = 0   // legacy global offset; sync is per song now (LyricSync)
+    @Pref("lyricsTiming") var lyricsTimingRaw = LyricsTimingMode.word.rawValue
+    @Pref("lyricsAutoSync") var lyricsAutoSync = true
 
     // Sources
     @Pref("srcAppleMusic") var srcAppleMusic = true
     @Pref("srcSpotify") var srcSpotify = true
     @Pref("srcYouTubeBrowser") var srcYouTubeBrowser = true
+    @Pref("srcYouTubeVideo") var srcYouTubeVideo = true
+    /// Play the music video in Aura (muted, in step with the browser) instead of its thumbnail.
+    @Pref("musicVideo") var musicVideo = true
+    /// Glow, borders and visualizer colours follow what's on screen in the video.
+    @Pref("videoColors") var videoColors = true
     @Pref("srcYouTubeDesktop") var srcYouTubeDesktop = true
     @Pref("ytDesktopPort") var ytDesktopPort = 26538
     @Pref("ytDesktopToken") var ytDesktopToken = ""
@@ -200,6 +207,10 @@ final class AppSettings: ObservableObject {
     var visualizerMode: VisualizerMode {
         get { VisualizerMode(rawValue: visualizerModeRaw) ?? .glassOrb }
         set { visualizerModeRaw = newValue.rawValue }
+    }
+    var lyricsTiming: LyricsTimingMode {
+        get { LyricsTimingMode(rawValue: lyricsTimingRaw) ?? .word }
+        set { lyricsTimingRaw = newValue.rawValue }
     }
     var floatingLyricsPosition: LyricsPosition {
         get { LyricsPosition(rawValue: floatingLyricsPositionRaw) ?? .bottom }

@@ -2,6 +2,31 @@ import SwiftUI
 
 // MARK: - Album art stage
 
+/// Remembers the outgoing cover so every view can cross-fade between songs, driven by the frame clock
+/// (frame-driven, so it can never be skipped the way a view transition can when the view rebuilds).
+final class ArtFade {
+    static let shared = ArtFade()
+    private(set) var current: NSImage?
+    private(set) var previous: NSImage?
+    private(set) var changedAt: Double = -100
+    private var seeded = false
+
+    /// Call with the cover being shown now; cheap when nothing changed. Main thread.
+    func update(_ img: NSImage?, now: Double) {
+        guard img !== current || !seeded else { return }
+        if !seeded { seeded = true; current = img; return }
+        previous = current
+        current = img
+        changedAt = now
+    }
+
+    /// 0 → 1 (eased) over `duration` seconds after the last change.
+    func progress(now: Double, duration: Double) -> Double {
+        let t = max(0, min(1, (now - changedAt) / duration))
+        return t * t * (3 - 2 * t)
+    }
+}
+
 /// Per-view motion state stepped every frame with real dt (springs never jump, at any frame rate).
 final class StageMotion: ObservableObject {
     var tiltX = Spring(0, stiffness: 55, damping: 12)
@@ -9,6 +34,8 @@ final class StageMotion: ObservableObject {
     var vinylOut = Spring(0, stiffness: 26, damping: 9.5)
     var vinylAngle: Double = 0
     var vinylSpeed: Double = 0
+    /// The cover change this stage last reacted to.
+    var seenCoverChange: Double = -100
     private var last: Double = 0
 
     func step(now: Double, hover: CGPoint?, playing: Bool, vinylEnabled: Bool, tiltEnabled: Bool) {
@@ -40,12 +67,12 @@ struct ArtworkStage: View {
     @StateObject private var motion = StageMotion()
     @State private var hover: CGPoint?
 
-    private var artKey: Int { center.artwork.map { ObjectIdentifier($0).hashValue } ?? 0 }
 
     var body: some View {
         LiveTimeline { tl in
             let now = tl.date.timeIntervalSinceReferenceDate
             let m = Motion.shared.sample()
+            let _ = noteCoverChange(now: now)
             let _ = motion.step(now: now, hover: hover, playing: center.isPlaying,
                                 vinylEnabled: settings.artVinyl, tiltEnabled: settings.artTilt)
             let out = motion.vinylOut.value
@@ -83,13 +110,19 @@ struct ArtworkStage: View {
         }
     }
 
-    private func sleeve(now: Double, m: Motion.State) -> some View {
-        ZStack {
-            ArtCard(size: size, cornerRadius: cornerRadius, kenBurns: settings.artKenBurns, now: now)
-                .id(artKey)
-                .transition(.cardFlip)
+    /// When the cover changes, give the card a little swing (a kick to its tilt springs) as the new art dissolves in.
+    private func noteCoverChange(now: Double) {
+        ArtFade.shared.update(center.artwork, now: now)
+        if ArtFade.shared.changedAt != motion.seenCoverChange {
+            motion.seenCoverChange = ArtFade.shared.changedAt
+            guard now - ArtFade.shared.changedAt < 0.5 else { return }   // a page opened later doesn't swing
+            motion.tiltY.kick(-70)
+            motion.tiltX.kick(18)
         }
-        .animation(.spring(response: 0.85, dampingFraction: 0.82), value: artKey)
+    }
+
+    private func sleeve(now: Double, m: Motion.State) -> some View {
+        ArtCard(size: size, cornerRadius: cornerRadius, kenBurns: settings.artKenBurns, now: now)
         .overlay(sheen)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -101,7 +134,6 @@ struct ArtworkStage: View {
 
     private func reflection(now: Double) -> some View {
         ArtCard(size: size, cornerRadius: cornerRadius, kenBurns: settings.artKenBurns, now: now)
-            .id(artKey)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .scaleEffect(x: 1, y: -1)
             .frame(height: size * 0.3, alignment: .top)
@@ -139,20 +171,37 @@ struct ArtCard: View {
         let zoom = kenBurns ? 1.09 + 0.06 * sin(now * 0.085) : 1
         let dx = kenBurns ? sin(now * 0.061) * size * 0.028 : 0
         let dy = kenBurns ? cos(now * 0.073) * size * 0.028 : 0
-        Group {
-            if let img = center.artwork {
-                Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
-            } else {
-                ZStack {
-                    LinearGradient(colors: center.palette.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(systemName: "music.note").font(.system(size: size * 0.3, weight: .ultraLight)).foregroundStyle(.white.opacity(0.85))
-                }
+        let fade = ArtFade.shared
+        let p = fade.progress(now: now, duration: 1.1)
+        ZStack {
+            if p < 1 {
+                // Outgoing cover: drifts back, softens and dims as the new one arrives.
+                face(fade.previous)
+                    .scaleEffect(zoom * (1 + 0.06 * p))
+                    .blur(radius: 14 * p)
+                    .brightness(-0.25 * p)
             }
+            face(fade.current)
+                .scaleEffect(zoom * (1.12 - 0.12 * p))
+                .blur(radius: 18 * (1 - p))
+                .opacity(p)
         }
-        .scaleEffect(zoom)
         .offset(x: dx, y: dy)
         .frame(width: size, height: size)
         .clipped()
+    }
+
+    @ViewBuilder private func face(_ img: NSImage?) -> some View {
+        if let img {
+            Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
+                .frame(width: size, height: size)
+        } else {
+            ZStack {
+                LinearGradient(colors: center.palette.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: "music.note").font(.system(size: size * 0.3, weight: .ultraLight)).foregroundStyle(.white.opacity(0.85))
+            }
+            .frame(width: size, height: size)
+        }
     }
 }
 

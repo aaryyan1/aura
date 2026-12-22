@@ -17,4 +17,10 @@ DerivedData/
 
 # Secrets
 .env
+.env.*
 *.pfx
+*.pem
+*.p12
+
+# Claude Code, this computer only
+.claude/settings.local.json

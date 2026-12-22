@@ -211,21 +211,25 @@ struct BackdropLayers: View {
     let t: Double
 
     var body: some View {
+        let fade = ArtFade.shared
+        let _ = fade.update(center.artwork, now: t)
+        let p = fade.progress(now: t, duration: 2.2)
         ZStack {
-            if let img = center.artwork {
-                GeometryReader { geo in
-                    let side = max(geo.size.width, geo.size.height) * 1.5
-                    Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
-                        .frame(width: side, height: side)
-                        .rotationEffect(.degrees((t * 3).truncatingRemainder(dividingBy: 360)))
-                        .position(x: geo.size.width / 2 + sin(t * 0.05) * 60, y: geo.size.height / 2 + cos(t * 0.04) * 40)
-                        .blur(radius: 90)
-                        .opacity(0.55)
-                }
-                .id(ObjectIdentifier(img))
-                .transition(.opacity)
-            }
+            if p < 1, let old = fade.previous { cover(old).opacity(1 - p) }
+            if let img = fade.current { cover(img).opacity(p) }
             mesh
+        }
+    }
+
+    private func cover(_ img: NSImage) -> some View {
+        GeometryReader { geo in
+            let side = max(geo.size.width, geo.size.height) * 1.5
+            Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+                .frame(width: side, height: side)
+                .rotationEffect(.degrees((t * 3).truncatingRemainder(dividingBy: 360)))
+                .position(x: geo.size.width / 2 + sin(t * 0.05) * 60, y: geo.size.height / 2 + cos(t * 0.04) * 40)
+                .blur(radius: 90)
+                .opacity(0.55)
         }
     }
 

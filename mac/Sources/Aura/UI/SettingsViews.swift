@@ -156,8 +156,13 @@ struct SourcesSettingsView: View {
 
             Section {
                 Toggle("YouTube Music in a browser", isOn: $settings.srcYouTubeBrowser)
+                Toggle("YouTube videos in a browser", isOn: $settings.srcYouTubeVideo)
+                Toggle("Play the music video in Aura", isOn: $settings.musicVideo)
+                    .onChange(of: settings.musicVideo) { _, _ in MusicVideo.shared.trackChanged() }
+                Toggle("Colours follow the video", isOn: $settings.videoColors)
+                    .onChange(of: settings.videoColors) { _, on in if !on { NowPlayingCenter.shared.setLivePalette(nil) } }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Works with Safari, Chrome, Arc, Brave, Edge and Vivaldi. For artwork, timing, lyrics sync and controls, turn on JavaScript from Apple Events:")
+                    Text("Works with Safari, Chrome, Arc, Brave, Edge and Vivaldi. For YouTube videos, artist and song are read from the video title (\"Artist - Song (Official Video)\"). For artwork, timing, lyrics sync and controls, turn on JavaScript from Apple Events:")
                     Text("• Chrome / Brave / Edge / Arc: View › Developer › Allow JavaScript from Apple Events")
                     Text("• Safari: Settings › Advanced › Show features for web developers, then Develop › Allow JavaScript from Apple Events")
                 }
@@ -182,7 +187,13 @@ struct SourcesSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 LabeledSlider(title: "Text size", value: $settings.floatingLyricsSize, range: 18...60, format: "%.0f pt")
-                LabeledSlider(title: "Sync offset", value: $settings.lyricsOffset, range: -3...3, format: "%+.2fs")
+                Picker("Timing", selection: $settings.lyricsTiming) {
+                    ForEach(LyricsTimingMode.allCases) { Text($0.name).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Toggle("Auto-sync lyrics to the singer's voice", isOn: $settings.lyricsAutoSync)
+                Text("Aura listens to the vocals (on this Mac, nothing is recorded) to line each song's lyrics up, and remembers it. Fine-tune any song with − / + next to the lyrics; that's remembered too.")
+                    .font(.callout).foregroundStyle(.secondary)
                 Text("Synced lyrics come from LRCLIB (lrclib.net), or from an .lrc file next to a local song.")
                     .font(.callout).foregroundStyle(.secondary)
             }

@@ -266,8 +266,14 @@ enum PlaybackKeys {
             let up = e.keyCode == 24
             s.vizSpeed = min(2.5, max(0.2, s.vizSpeed + (up ? 0.1 : -0.1)))
             hud.show(up ? "hare.fill" : "tortoise.fill", String(format: "Speed %.1f×", s.vizSpeed))
+        case 13:                                                                   // W
+            s.lyricsTiming = s.lyricsTiming == .word ? .line : .word
+            hud.show(s.lyricsTiming == .word ? "textformat.abc" : "text.alignleft", "Lyrics: \(s.lyricsTiming.name)")
+        case 33, 30:                                                               // [ ]
+            LyricSync.shared.nudge(e.keyCode == 30 ? 0.1 : -0.1)
+            hud.show("timer", String(format: "Lyrics sync %+.1f s (this song)", LyricSync.shared.target), group: "sync")
         case 4:                                                                    // H
-            hud.show("keyboard", "Space play · ↑↓ volume · ←→ track (hold to seek) · V visual · L lyrics · Esc exit", hold: 3)
+            hud.show("keyboard", "Space play · ↑↓ volume · ←→ track (hold to seek) · V visual · L lyrics · W words/lines · [ ] sync · Esc exit", hold: 3.5)
         default: return false
         }
         return true
@@ -428,9 +434,11 @@ extension View {
 struct LiveTimeline<Content: View>: View {
     @Environment(\.windowVisible) private var visible
     var minimumInterval: Double? = nil
+    /// Stop redrawing every frame (the view keeps its identity, so nothing cross-fades).
+    var paused = false
     @ViewBuilder let content: (TimelineViewDefaultContext) -> Content
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: minimumInterval, paused: !visible)) { tl in content(tl) }
+        TimelineView(.animation(minimumInterval: minimumInterval, paused: !visible || paused)) { tl in content(tl) }
     }
 }

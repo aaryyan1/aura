@@ -27,13 +27,20 @@ struct ShaderUniforms {
     var hasArt: Float = 0
     var kick: Float = 0
     var playing: Float = 0
+    /// 0 → 1 while the previous song's cover cross-fades into the new one (1 when settled).
+    var artMix: Float = 1
+    var prevHasArt: Float = 0
 }
 
 /// Uploads the current album art to the GPU once per track, with mipmaps for cheap blur.
+/// Keeps the previous cover too, so visualizers can cross-fade between songs instead of cutting.
 final class ArtworkTextureCache {
     static let shared = ArtworkTextureCache()
+    static let fadeDuration: Double = 1.6
     private var image: NSImage?
     private(set) var texture: MTLTexture?
+    private var previous: MTLTexture?
+    private var changedAt: CFTimeInterval = -100
     private let loader = MTKTextureLoader(device: MetalContext.shared.device)
     private lazy var blank: MTLTexture = {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
@@ -45,6 +52,8 @@ final class ArtworkTextureCache {
         let img = NowPlayingCenter.shared.artwork
         if img !== image {
             image = img
+            previous = texture
+            changedAt = CACurrentMediaTime()
             texture = nil
             if let img, let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 texture = try? loader.newTexture(cgImage: cg, options: [
@@ -54,6 +63,14 @@ final class ArtworkTextureCache {
         }
         if let texture { return (texture, true) }
         return (blank, false)
+    }
+
+    /// The outgoing cover and how far the cross-fade has got (eased 0 → 1).
+    func transition() -> (MTLTexture, Bool, Float) {
+        let raw = (CACurrentMediaTime() - changedAt) / Self.fadeDuration
+        if raw >= 1 { previous = nil }
+        let t = Float(max(0, min(1, raw)))
+        return (previous ?? blank, previous != nil, t * t * (3 - 2 * t))
     }
 }
 
@@ -222,7 +239,10 @@ final class ShaderRenderer: NSObject, MTKViewDelegate {
         u.time = time
         u.speed = speed
         let (artTexture, hasArt) = ArtworkTextureCache.shared.current()
+        let (prevTexture, prevHasArt, artMix) = ArtworkTextureCache.shared.transition()
         u.hasArt = hasArt ? 1 : 0
+        u.prevHasArt = prevHasArt ? 1 : 0
+        u.artMix = artMix
 
         var pipeline: MTLRenderPipelineState
         switch kind {
@@ -263,7 +283,8 @@ final class ShaderRenderer: NSObject, MTKViewDelegate {
             u.style = Int32(shown.rawValue)
             pipeline = MetalContext.shared.vizPipeline
             // Budget: ~14% of one frame for the full visualizer, ~5% for the dim background version.
-            let hz = max(30, view.window?.screen?.maximumFramesPerSecond ?? 60)
+            // While a music video plays on top, leave the main thread room to show its frames.
+            let hz = max(30, min(view.window?.screen?.maximumFramesPerSecond ?? 60, MusicVideoBudget.showing ? MusicVideoBudget.cap : 1000))
             if view.preferredFramesPerSecond != hz { view.preferredFramesPerSecond = hz }
             let frameMs = 1000.0 / Double(hz)
             updateDynamicScale(budgetMs: frameMs * (intensity < 0.9 ? 0.06 : 0.18), now: now)
@@ -283,6 +304,7 @@ final class ShaderRenderer: NSObject, MTKViewDelegate {
         enc.setFragmentBytes(&u, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
         enc.setFragmentBytes(&bands, length: MemoryLayout<Float>.stride * bands.count, index: 1)
         enc.setFragmentTexture(artTexture, index: 0)
+        enc.setFragmentTexture(prevTexture, index: 1)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
         if case .visualizer = kind {
@@ -415,7 +437,7 @@ final class ModeThumbnails: ObservableObject {
             enc.setRenderPipelineState(ctx.vizPipeline)
             enc.setFragmentBytes(&u, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
             enc.setFragmentBytes(&bands, length: MemoryLayout<Float>.stride * 64, index: 1)
-            enc.setFragmentTexture(art, index: 0)
+            enc.setFragmentTexture(art, index: 0); enc.setFragmentTexture(art, index: 1)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
             if let blit = cmd.makeBlitCommandEncoder() { blit.synchronize(resource: tex); blit.endEncoding() }

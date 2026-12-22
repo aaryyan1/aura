@@ -35,7 +35,8 @@ final class NowPlayingCenter: ObservableObject {
     private(set) var demo = false
 
     private init() {
-        sources = [LocalPlayerSource(player: localPlayer), AppleMusicSource(), SpotifySource(), YouTubeMusicSource()]
+        sources = [LocalPlayerSource(player: localPlayer), AppleMusicSource(), SpotifySource(), YouTubeMusicSource(),
+                   YouTubeMusicSource(video: true)]
     }
 
     func start() {
@@ -67,7 +68,20 @@ final class NowPlayingCenter: ObservableObject {
     func seek(to seconds: Double) {
         basePosition = seconds
         baseTime = Date()
+        pushClock()
         control { $0.seek(to: seconds) }
+    }
+
+    /// Publishes the interpolated song clock for audio threads (vocal tracking reads it).
+    private func pushClock() {
+        SongClock.shared.set(key: lyricsShownKey.map(LyricSync.hash) ?? 0, position: position,
+                             at: CACurrentMediaTime(), playing: isPlaying && track != nil)
+    }
+
+    /// Hands the song's lyrics to the sync engine whenever the song or its lyrics change.
+    private func publishLyrics() {
+        LyricSync.shared.update(key: lyricsShownKey, lyrics: lyrics, trackDuration: track?.duration ?? 0)
+        pushClock()
     }
 
     private func control(_ action: @escaping (MediaSource) -> Void) {
@@ -84,6 +98,7 @@ final class NowPlayingCenter: ObservableObject {
             baseTime = Date()
             isPlaying.toggle()
             AudioAnalyzer.shared.isPlayingHint = isPlaying
+            pushClock()
         }
     }
 
@@ -139,6 +154,7 @@ final class NowPlayingCenter: ObservableObject {
 
         DispatchQueue.main.async {
             self.apply(snap, hint: hint, detected: detected)
+            MainActor.assumeIsolated { MusicVideo.shared.trackChanged() }
         }
 
         // Artwork is reconciled on every poll, not just once per track change: players often report the new
@@ -228,7 +244,8 @@ final class NowPlayingCenter: ObservableObject {
                 self.artOrder.removeAll { $0 == key }
                 self.artOrder.append(key)
                 if self.artOrder.count > 40 { self.artCache[self.artOrder.removeFirst()] = nil }
-                if t.artworkURL == nil && self.artRecheck[key] == nil && self.shownArtKey != key {
+                // Fresh arrival on this song: confirm again from now (a timetable left from an earlier visit is stale).
+                if t.artworkURL == nil && self.shownArtKey != key {
                     self.scheduleRechecks(key, after: [0.8, 2, 4])
                 }
                 if self.wantedArtKey == key && (changed || self.shownArtKey != key) { self.show(entry, key: key, trackID: t.id) }
@@ -261,8 +278,18 @@ final class NowPlayingCenter: ObservableObject {
             // Never paint a cover onto a different song than the one it was fetched for.
             if let trackID, self.track?.id != trackID, self.track != nil { return }
             self.artwork = e?.image
-            self.palette = e?.palette ?? .default
+            self.artPalette = e?.palette ?? .default
+            self.palette = self.livePalette ?? self.artPalette
         }
+    }
+
+    /// Colours from the cover, and live ones from a playing video (which win while there are any).
+    private var artPalette: Palette = .default
+    private var livePalette: Palette?
+    @MainActor func setLivePalette(_ p: Palette?) {
+        livePalette = p
+        let next = p ?? artPalette
+        if palette != next { palette = next }
     }
 
     private var trackChangedSinceSync = true
@@ -275,6 +302,7 @@ final class NowPlayingCenter: ObservableObject {
             if isPlaying { isPlaying = false }
             source = nil
             AudioAnalyzer.shared.isPlayingHint = false
+            pushClock()
             return
         }
         if track != t {
@@ -307,6 +335,7 @@ final class NowPlayingCenter: ObservableObject {
             basePosition = 0
             baseTime = Date()
         }
+        pushClock()
     }
 
     // MARK: Lyrics (main thread)
@@ -332,6 +361,7 @@ final class NowPlayingCenter: ObservableObject {
                 lyricsShownKey = nil
                 lyrics = nil
                 lyricsState = .idle
+                publishLyrics()
             }
             return
         }
@@ -342,11 +372,13 @@ final class NowPlayingCenter: ObservableObject {
         if let cached = lyricsCache[key], let found = cached {
             lyrics = found
             lyricsState = .loaded
+            publishLyrics()
             return
         }
         // Never leave the previous song's lyrics up while looking.
         lyrics = nil
         lyricsState = .loading
+        publishLyrics()
         // Let the player finish switching, then make sure this is still the song before searching.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
@@ -365,6 +397,7 @@ final class NowPlayingCenter: ObservableObject {
                     if let l {
                         self.lyrics = l
                         self.lyricsState = .loaded
+                        self.publishLyrics()
                     } else {
                         // Nothing found may just mean the player was still updating the song's details;
                         // say "no lyrics" only if they stay the same a moment longer.
@@ -381,7 +414,11 @@ final class NowPlayingCenter: ObservableObject {
 
     /// Lyric-adjusted time used for highlighting the current line.
     /// Lines light up a hair early (like a singer's breath), which reads as "in time" to the eye.
-    var lyricsTime: Double { position + AppSettings.shared.lyricsOffset + 0.12 }
+    /// Uses this song's sync offset (automatic or the user's), eased so changes never make lyrics jump.
+    var lyricsTime: Double { position + LyricSync.shared.offset() + 0.08 }
+
+    /// The lyrics' song key as a number, for matching vocal-tracking data.
+    var lyricsKeyHash: Int? { lyricsShownKey.map(LyricSync.hash) }
 }
 
 // MARK: Benchmark demo (run with --perf)
@@ -400,6 +437,7 @@ extension NowPlayingCenter {
         lyrics = Lyrics(lines: lines, plain: nil, source: "demo")
         lyricsState = .loaded
         lyricsShownKey = "demo"   // a lyrics search still running for the real song then won't overwrite these
+        publishLyrics()
         isPlaying = true
         basePosition = 0
         baseTime = Date()

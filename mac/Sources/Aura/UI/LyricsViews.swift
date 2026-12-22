@@ -9,14 +9,60 @@ private struct LineHeightsKey: PreferenceKey {
     }
 }
 
-/// Lyrics that flow like a column of water: each line springs to its new place with a tiny per-line delay,
-/// the current line fills in karaoke-style, and hovering unblurs everything for browsing. Click to seek.
+/// Lyrics in a column that glides as one piece to the current line, which fills in karaoke-style, and hovering unblurs everything for browsing. Click to seek.
+/// A lyric line as one Text, each word lit as it's sung (or the whole line at once in line mode).
+func litLyricText(_ words: [LyricWord], time: Double, dim: Double = 0.36) -> Text {
+    func color(_ x: Double) -> Color { Color.white.opacity(dim + (1 - dim) * x) }
+    return words.enumerated().reduce(Text("")) { acc, e in
+        let lit = LyricTimeline.lit(e.element, at: time)
+        let sep = Text(e.offset == 0 ? "" : " ").foregroundColor(color(lit > 0 ? 1 : 0))
+        guard lit > 0.001 && lit < 0.999 else { return acc + sep + Text(e.element.text).foregroundColor(color(lit)) }
+        // Mid-word: a soft-edged wipe across its letters.
+        let chars = Array(e.element.text)
+        let n = Double(chars.count), soft = 1.6
+        let front = lit * (n + soft)
+        var t = acc + sep
+        for (j, ch) in chars.enumerated() {
+            t = t + Text(String(ch)).foregroundColor(color(max(0, min(1, (front - Double(j)) / soft))))
+        }
+        return t
+    }
+}
+
+/// The words of line i as they should be lit right now, for the song that's playing.
+@MainActor func liveWords(_ l: Lyrics, _ i: Int) -> [LyricWord] {
+    let c = NowPlayingCenter.shared
+    let t = c.lyricsTime
+    let w = LyricTimeline.shared.words(l, i, mode: AppSettings.shared.lyricsTiming, time: t,
+                                       offset: LyricSync.shared.offset(), key: c.lyricsKeyHash)
+    FrameProbe.mark(line: i, words: w, time: t)
+    return w
+}
+
+/// Fades a block of lyrics in or out with a soft blur and drift, for song changes.
+struct LyricsSwap: ViewModifier {
+    let amount: Double
+    let rise: CGFloat
+    func body(content: Content) -> some View {
+        content.opacity(1 - amount).blur(radius: amount * 14).offset(y: rise * amount)
+    }
+}
+
+extension AnyTransition {
+    static var lyricsSwap: AnyTransition {
+        .asymmetric(insertion: .modifier(active: LyricsSwap(amount: 1, rise: 46), identity: LyricsSwap(amount: 0, rise: 46)),
+                    removal: .modifier(active: LyricsSwap(amount: 1, rise: -30), identity: LyricsSwap(amount: 0, rise: -30)))
+    }
+}
+
 struct LyricsPanel: View {
     @EnvironmentObject var center: NowPlayingCenter
     @EnvironmentObject var settings: AppSettings
+    @ObservedObject private var sync = LyricSync.shared
     @State private var current = -1
     @State private var heights: [Int: CGFloat] = [:]
     @State private var browsing = false
+    @State private var arrival: Double = 1
     private let tick = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -30,6 +76,18 @@ struct LyricsPanel: View {
             if idx != current { current = idx }
         }
         .onChange(of: center.track?.id) { _, _ in heights = [:]; current = -1 }
+        .onChange(of: center.lyrics.map(LyricTimeline.identity)) { _, _ in
+            // Land on the right line without scrolling there; the whole block rises in instead.
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) {
+                heights = [:]
+                current = center.lyrics?.index(at: center.lyricsTime) ?? -1
+            }
+            // New song's lyrics rise in from a soft blur.
+            arrival = 0
+            withAnimation(.smooth(duration: 0.85).delay(0.05)) { arrival = 1 }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -42,7 +100,9 @@ struct LyricsPanel: View {
             placeholder { Image(systemName: "music.mic").font(.title); Text("Lyrics appear here") }
         case .loaded:
             if let l = center.lyrics, l.isSynced {
-                synced(l).transition(.opacity)
+                synced(l)
+                    .modifier(LyricsSwap(amount: 1 - arrival, rise: 46))
+                    .transition(.opacity)
             } else if let plain = center.lyrics?.plain {
                 ScrollView {
                     Text(plain)
@@ -70,17 +130,23 @@ struct LyricsPanel: View {
                 ForEach(l.lines[lo...hi]) { line in
                     let i = line.id
                     let dist = i - current
-                    let next = i + 1 < l.lines.count ? l.lines[i + 1].time : line.time + 4
-                    LyricLineView(line: line, nextTime: next, distance: current < 0 ? i + 1 : dist,
+                    LyricLineView(lyrics: l, line: line, distance: current < 0 ? i + 1 : dist,
                                   browsing: browsing, width: geo.size.width)
                         .background(GeometryReader { g in Color.clear.preference(key: LineHeightsKey.self, value: [i: g.size.height]) })
-                        .offset(y: base + tops[i])
-                        .animation(.spring(response: 0.78, dampingFraction: 0.86).delay(cascadeDelay(dist)), value: current)
+                        .offset(y: tops[i])
+                        // Brightness, blur and size ease as lines become current; positions never animate per line.
+                        .animation(.smooth(duration: 0.55), value: current)
                         .animation(.smooth(duration: 0.4), value: browsing)
-                        .onTapGesture { center.seek(to: max(0, line.time - settings.lyricsOffset)) }
+                        .onTapGesture { center.seek(to: max(0, line.time - LyricSync.shared.offset())) }
                 }
             }
+            // The whole column glides as one piece, so lines can never slide over each other.
+            .offset(y: base)
+            .animation(.spring(response: 0.7, dampingFraction: 0.9), value: current)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            // Until the visible lines are measured, positions are guesses: keep the block hidden for that frame
+            // so wrapped lines never overlap while a new song's lyrics arrive.
+            .opacity((lo...hi).allSatisfy { heights[$0] != nil } ? 1 : 0)
             .clipped()
             .mask(edgeFade)
             .contentShape(Rectangle())
@@ -88,7 +154,11 @@ struct LyricsPanel: View {
             .onPreferenceChange(LineHeightsKey.self) { new in
                 var merged = heights
                 merged.merge(new) { $1 }
-                if merged != heights { heights = merged }
+                if merged != heights {
+                    var still = Transaction()
+                    still.disablesAnimations = true
+                    withTransaction(still) { heights = merged }
+                }
             }
         }
     }
@@ -104,10 +174,6 @@ struct LyricsPanel: View {
     }
 
     /// Lines below the current one start moving a beat later, so the column ripples instead of sliding as a slab.
-    private func cascadeDelay(_ dist: Int) -> Double {
-        dist < 0 ? 0 : min(0.32, Double(dist + 1) * 0.045)
-    }
-
     private var edgeFade: some View {
         LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.14),
                                .init(color: .black, location: 0.78), .init(color: .clear, location: 1)],
@@ -116,13 +182,26 @@ struct LyricsPanel: View {
 
     private var offsetBar: some View {
         HStack(spacing: 10) {
-            Text("Sync").foregroundStyle(.white.opacity(0.45))
-            Button { settings.lyricsOffset = ((settings.lyricsOffset - 0.1) * 10).rounded() / 10 } label: { Image(systemName: "minus") }
-            Text(String(format: "%+.1fs", settings.lyricsOffset)).monospacedDigit()
-            Button { settings.lyricsOffset = ((settings.lyricsOffset + 0.1) * 10).rounded() / 10 } label: { Image(systemName: "plus") }
-            if settings.lyricsOffset != 0 { Button("Reset") { settings.lyricsOffset = 0 } }
+            LiveTimeline(minimumInterval: 0.25) { _ in
+                HStack(spacing: 5) {
+                    if sync.status == .listening { ProgressView().controlSize(.mini) }
+                    if sync.status == .auto { Image(systemName: "waveform.badge.checkmark") }
+                    Text(sync.statusText).monospacedDigit()
+                }
+                .foregroundStyle(.white.opacity(sync.status == .auto ? 0.7 : 0.45))
+            }
+            Button { sync.nudge(-0.1) } label: { Image(systemName: "minus") }.help("Lyrics later")
+            Button { sync.nudge(0.1) } label: { Image(systemName: "plus") }.help("Lyrics earlier")
+            if sync.status == .manual { Button("Auto") { sync.resetToAuto() }.help("Let Aura sync this song from the vocals") }
             Spacer()
-            Text(center.lyrics?.source ?? "").foregroundStyle(.white.opacity(0.3))
+            Picker("", selection: $settings.lyricsTiming) {
+                Text("Line").tag(LyricsTimingMode.line)
+                Text("Words").tag(LyricsTimingMode.word)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Light up the whole line at once, or each word as it's sung")
         }
         .buttonStyle(.borderless)
         .font(.caption)
@@ -140,8 +219,9 @@ struct LyricsPanel: View {
 
 struct LyricLineView: View {
     @EnvironmentObject var center: NowPlayingCenter
+    @EnvironmentObject var settings: AppSettings
+    let lyrics: Lyrics
     let line: LyricLine
-    let nextTime: Double
     let distance: Int
     let browsing: Bool
     let width: CGFloat
@@ -151,33 +231,21 @@ struct LyricLineView: View {
         let d = abs(distance)
         let opacity: Double = active ? 1 : browsing ? 0.6 : (d == 1 ? 0.42 : distance < 0 ? 0.2 : 0.26)
         let blur: CGFloat = active || browsing ? 0 : min(3.5, CGFloat(d) * 0.9)
-        ZStack(alignment: .leading) {
-            text.foregroundStyle(.white.opacity(active ? 0.38 : 1))
-            if active {
-                LiveTimeline { _ in
-                    let span = max(0.5, nextTime - line.time)
-                    let p = max(0, min(1, (center.lyricsTime - line.time) / span))
-                    text
-                        .foregroundStyle(.white)
-                        .mask(LinearGradient(stops: [.init(color: .white, location: max(0, p - 0.08)),
-                                                     .init(color: .clear, location: min(1, p + 0.08))],
-                                             startPoint: .leading, endPoint: .trailing))
-                        .shadow(color: center.palette.primaryColor.opacity(0.85), radius: 16)
-                }
-            }
+        // One view for every state (only the per-frame updates switch on for the current line), so a line
+        // changing role never cross-fades between two copies of itself.
+        LiveTimeline(paused: !active) { _ in
+            litLyricText(active ? liveWords(lyrics, line.id) : line.text.split(separator: " ").map { LyricWord(text: String($0), start: 0, end: 0, fill: 1) },
+                         time: center.lyricsTime)
+                .font(settings.lyricsFont.font(size: 30, weight: .bold))
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .shadow(color: center.palette.primaryColor.opacity(active ? 0.7 : 0), radius: 14)
         }
         .frame(width: width, alignment: .leading)
         .scaleEffect(active ? 1 : 0.93, anchor: .leading)
         .opacity(opacity)
         .blur(radius: blur)
         .contentShape(Rectangle())
-    }
-
-    private var text: some View {
-        Text(line.text)
-            .font(AppSettings.shared.lyricsFont.font(size: 30, weight: .bold))
-            .lineSpacing(2)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -216,27 +284,14 @@ struct FloatingLyricsView: View {
             let line = idx.flatMap { l?.lines[$0] }
             let nextLine = idx.flatMap { i in l.flatMap { i + 1 < $0.lines.count ? $0.lines[i + 1] : nil } }
             let size = settings.floatingLyricsSize
-            let progress: Double = {
-                guard let line else { return 0 }
-                let span = max(0.5, (nextLine?.time ?? line.time + 4) - line.time)
-                return max(0, min(1, (center.lyricsTime - line.time) / span))
-            }()
+            let words = (l != nil && idx != nil) ? liveWords(l!, idx!) : []
             VStack(spacing: 8) {
-                ZStack {
-                    Text(line?.text ?? "")
-                        .font(settings.lyricsFont.font(size: size, weight: .heavy))
-                        .foregroundStyle(.white.opacity(0.45))
-                    Text(line?.text ?? "")
-                        .font(settings.lyricsFont.font(size: size, weight: .heavy))
-                        .foregroundStyle(.white)
-                        .mask(LinearGradient(stops: [.init(color: .white, location: max(0, progress - 0.06)),
-                                                     .init(color: .clear, location: min(1, progress + 0.06))],
-                                             startPoint: .leading, endPoint: .trailing))
-                }
-                .shadow(color: center.palette.primaryColor.opacity(0.9), radius: 14)
-                .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
-                .id(line?.id ?? -1)
-                .transition(.blurReplace)
+                litLyricText(words, time: center.lyricsTime, dim: 0.45)
+                    .font(settings.lyricsFont.font(size: size, weight: .heavy))
+                    .shadow(color: center.palette.primaryColor.opacity(0.9), radius: 14)
+                    .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
+                    .id(line?.id ?? -1)
+                    .transition(.blurReplace)
                 Text(nextLine?.text ?? "")
                     .font(settings.lyricsFont.font(size: size * 0.58, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.5))
@@ -252,6 +307,7 @@ struct FloatingLyricsView: View {
             .opacity(center.isPlaying && l?.isSynced == true ? 1 : 0)
             .animation(.spring(response: 0.55, dampingFraction: 0.85), value: line?.id)
             .animation(.smooth(duration: 0.8), value: center.isPlaying)
+            .animation(.smooth(duration: 0.8), value: l.map(LyricTimeline.identity))
         }
     }
 }
@@ -270,6 +326,7 @@ struct FullscreenVisualizerView: View {
     var body: some View {
         ZStack {
             VisualizerView(intensity: 1).ignoresSafeArea()
+            MusicVideoStage()
             StageLyricsView()
 
             VStack {

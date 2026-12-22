@@ -1,14 +1,16 @@
 # Aura for Windows: porting guide
 
+> **In this repo:** the live Mac source is `mac/` and the pictures are in `docs/reference/`. This guide describes the Mac app as of Dec 21, 2026. Later changes are in the notes in `handoff/`, which win where they differ.
+
 This guide covers how to rebuild **Aura**, a music visualizer for macOS, as a native Windows 10/11 app that looks and behaves the same.
 
-The Mac app is complete and tested. Its full source is in `mac-source/`. This guide explains:
+The Mac app is complete and tested. Its full source is in `../mac/`. This guide explains:
 - what each part does;
 - what to use on Windows instead;
 - the exact numbers behind the look and feel;
 - the bugs already fixed on the Mac, so the Windows version doesn't repeat them.
 
-Read this guide fully before writing code. Then use `mac-source/` as the reference for every detail that isn't here, and the pictures in `reference/` to check the result.
+Read this guide fully before writing code. Then use `../mac/` as the reference for every detail that isn't here, and the pictures in `reference/` to check the result.
 
 ---
 
@@ -302,7 +304,12 @@ Players report the new title before the new cover, and often hand out the **prev
 ### 8.3 Lyric timing feels late or drifts
 - Interpolate the position between polls. Treat each poll's position as captured at the **midpoint** of the poll call.
 - Snap when the error is over 0.3 s, or over 1.1 s for sources that report whole seconds. Otherwise ease 35% toward the truth. Lyrics must never visibly jump.
-- Highlight lines **0.12 s early** (`lyricsTime = position + userOffset + 0.12`). The user offset is adjustable in 0.1 s steps from the lyrics panel ("Sync − +0.0s +").
+- `lyricsTime = position + LyricSync.offset() + 0.08`. The offset is **per song**: a manual nudge (− / + in 0.1 s steps, `[` `]` in full screen) is saved by song key; otherwise an auto-sync estimate from the vocals is used. Ease offset changes over 0.6 s.
+- **Timing mode** (`lyricsTiming`: Whole line / Word by word, `W` in full screen). Port `Lyrics/LyricTiming.swift`: words use exact enhanced-LRC `<mm:ss.xx>` tags when present; otherwise a live **syllable aligner** (`LyricTimeline.align`): per line, states = waiting, 3 sub-states + a "held" state per syllable, a 2-stage breath after each word, done. Every 20 ms it updates the probability of each state from the voice level (`VocalTracker.voiceState`) and heard syllable starts (dip-and-rise in the voice's harmonic energy, rejected when overall loudness rose — that's a drum). The aligner's target = the median state, plus 0.3 s look-ahead while mid-syllable. **What's drawn is not the target**: a highlight position `p` chases it with limited acceleration (`glide`: velocity eases toward gap/0.14 s, acceleration ≤ 14×pace, never past the target, never backwards; jumps only after a seek). Each word gets `fill` 0…1 = how far `p` is through it, drawn as a soft-edged per-letter wipe (`litLyricText`), and keeps a fixed `start` once lit so entrance animations don't twitch. Line mode and exact tags also produce `fill`. The Now Playing column scrolls as one block (no per-line delays, which made lines slide over each other) and every line is one view whether current or not (no cross-fading duplicates). It catches up only when the next line is genuinely near. Pace = syllables per second of singing, learned from finished lines. Must cost ~nothing per frame — never rescan audio history in the draw loop.
+- **Auto-sync** (`lyricsAutoSync`): port `Audio/VocalTracker.swift` (centre-channel harmonic energy, voice-entrance matching against gapped line starts, contrast gate so instrumentals never sync). Feed it the loopback audio (WASAPI) in stereo. `--synctest` is the reference check.
+
+### 8.3b Song changes
+Every cover-driven layer cross-fades: shaders get `prevArt` (texture 1) and `artMix` (1.6 s smoothstep, noise wipe); the cover card and blurred backdrop fade previous→current; lyrics rise in from a blur, and visualizer lyrics cross-fade (0.8 s).
 
 ### 8.4 Choppy visuals although the shaders were fast
 The cause was the UI layer re-laying out every frame, and hidden windows still animating. On Windows:
@@ -409,7 +416,8 @@ From `Core/AppSettings.swift`:
 | `floatingLyrics` | false |
 | `floatingLyricsPosition` | Bottom |
 | `floatingLyricsSize` | 30 |
-| `lyricsOffset` | 0 |
+| `lyricsTiming` | Word by word |
+| `lyricsAutoSync` | true |
 | Source toggles (`srcAppleMusic`, `srcSpotify`, `srcYouTubeBrowser`, `srcYouTubeDesktop`) | all true |
 | `ytDesktopPort` | 26538 |
 | `ytDesktopToken` | "" |
@@ -439,9 +447,9 @@ Other rules:
 Port `Visuals/Palette.swift`:
 1. Downscale the cover to 32×32 sRGB.
 2. Run 6-means k-means, 10 iterations.
-3. Score each cluster by `share · (0.25 + 1.5·sat) · (0.3 + bright)`.
-4. Pick 3 that differ in hue (more than 0.06) or brightness (more than 0.3). Derive analogous hues (+0.08, −0.10) if the art is nearly one colour.
-5. Make each colour vivid: saturation ≥ 0.6 (unless grey, below 0.12) and brightness ≥ 0.85.
+3. Score each cluster by `share · (0.55 + 0.6·sat) · (0.25 + bright)`; only clusters with share > 0.09 count.
+4. Pick 3 that differ in hue (> 0.06), brightness (> 0.3) or saturation (> 0.25). If the art is nearly one colour, use lighter/darker **shades of the same hue**, never invented hues.
+5. Stay faithful: saturation `s < 0.08 ? s : min(1, s·1.12 + 0.02)`, brightness `max(b, 0.72)`. A sand cover must give sand glows, not orange. Effect "hot" colours mix the palette colour toward white, never a fixed warm tone.
 
 The default palette is `#8A5CFF`, `#21D4FD`, `#FF4FA3`.
 

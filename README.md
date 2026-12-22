@@ -42,6 +42,8 @@ windows/             Visual Studio solution for the Windows app
 downloads/mac/       Ready-to-run DMG
 downloads/windows/   Ready-to-run EXE
 docs/                Porting guide, reference renders, screenshots
+handoff/             Notes each machine leaves for the other
+sync.sh, sync.cmd    Pull, commit and push for either machine
 ```
 
 ## Build from source
@@ -73,15 +75,22 @@ cd mac
 
 ## Working on both machines
 
-This one repository holds both apps. Each machine clones it and works in its own folder (`mac/` on the Mac, `windows/` on the PC). Pull before you start and push when you're done:
+This one repository holds both apps. Each machine clones it and works in its own folder (`mac/` on the Mac, `windows/` on the PC).
 
-```bash
-git pull
-# ... edit, build ...
-git add -A
-git commit -m "Describe the change"
-git push
-```
+With Claude Code, open the repo folder and work as usual:
+
+- **Starting a session** gets the latest from GitHub and lists what changed on the other machine.
+- **Finishing a change** writes a note for the other machine in `handoff/`, then commits and pushes.
+- **"Bring over the changes"** builds the other machine's changes into this one's app. Syncing shares the code, but a new feature still has to be ported.
+
+`CLAUDE.md` has the rules Claude follows. By hand:
+
+| | Mac | Windows (PowerShell) |
+|---|---|---|
+| Get the latest | `./sync.sh start` | `.\sync.cmd start` |
+| Save and push | `./sync.sh save "what changed"` | `.\sync.cmd save "what changed"` |
+
+Finish and push on one machine before moving to the other. On Windows this needs [Git for Windows](https://git-scm.com/download/win).
 
 ## Keyboard (Windows)
 

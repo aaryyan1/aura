@@ -5,6 +5,7 @@ enum SourceKind: String, CaseIterable {
     case appleMusic = "Apple Music"
     case spotify = "Spotify"
     case youtubeMusic = "YouTube Music"
+    case youtube = "YouTube"
     case local = "Aura Player"
 
     var symbol: String {
@@ -12,6 +13,7 @@ enum SourceKind: String, CaseIterable {
         case .appleMusic: return "music.note"
         case .spotify: return "dot.radiowaves.left.and.right"
         case .youtubeMusic: return "play.rectangle.fill"
+        case .youtube: return "play.tv.fill"
         case .local: return "opticaldisc.fill"
         }
     }

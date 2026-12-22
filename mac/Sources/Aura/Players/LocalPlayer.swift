@@ -48,6 +48,9 @@ final class LocalPlayer: ObservableObject {
             guard let ch = buffer.floatChannelData else { return }
             AudioAnalyzer.shared.feed(ch[0], frames: Int(buffer.frameLength), stride: buffer.stride,
                                       sampleRate: buffer.format.sampleRate, source: .local)
+            VocalTracker.shared.feed(left: ch[0], right: buffer.format.channelCount > 1 ? UnsafePointer(ch[1]) : nil,
+                                     frames: Int(buffer.frameLength), stride: buffer.stride,
+                                     sampleRate: buffer.format.sampleRate, source: .local)
         }
         setupRemoteCommands()
         restoreLibrary()

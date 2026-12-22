@@ -28,11 +28,11 @@ The text file walks them through it.
 
 ### Windows
 
-`windows-kit/` holds a porting guide, a start-here prompt and reference renders for rebuilding Aura natively on Windows. It's packed with this source as `dist/Aura-Windows-Kit.zip`.
+The Windows app is in `../windows/`. `../docs/PORTING_GUIDE.md` explains how each part maps across.
 
 ## Features
 
-- **Music sources:** Apple Music, Spotify, YouTube Music (in Safari, Chrome, Arc, Brave, Edge or Vivaldi, or the open-source th-ch desktop app), plus Aura's own player for local files.
+- **Music sources:** Apple Music, Spotify, YouTube Music (in Safari, Chrome, Arc, Brave, Edge or Vivaldi, or the open-source th-ch desktop app), YouTube videos in a browser, plus Aura's own player for local files.
 - **Screen-edge glow:** 12 styles, all in album colours: Plasma, Neon, Spectrum, Aurora, Ember, Pulse, Starlight, Velvet, Lava, Halo, Comets and Smoke. The glow follows the notch and never paints darkness over your desktop.
 - **Visualizer:** 13 modes, every one built from the album art itself. **Glass Orb 3D** is a crystal sphere refracting the cover. **Ripples** puts the cover under water, **Shards** breaks it into glass pieces, and in **Drift** copies of the cover float past with depth of field. The rest: Cover, Infinite Zoom, Kaleidoscope, Galaxy, Nebula, Tunnel, Liquid, Warp and Hyperspace. The control bar opens a gallery with live previews of your cover, and sets visualizer speed separately from glow speed. Full screen with ⇧⌘F, where V / ⇧V switch modes.
 - **Lyrics over the visuals:** 6 styles: Classic, Scatter, Pop, Depth 3D, Float and Wave (a swell of light rolls through each word as it's sung). There are 11 fonts (SF Rounded, SF Pro, New York, Avenir Next, Futura, Condensed, Didot, Optima, Bodoni, SF Mono and Script), plus size and timing in 0.1 s steps.
@@ -41,7 +41,8 @@ The text file walks them through it.
   - **Vinyl and reflection:** a vinyl record slides out from behind the sleeve and spins up and down like a real turntable, above a mirrored reflection.
   - **Track changes:** the cover flips over in 3D.
 - **3D star dust:** a perspective star field drifts toward you, and every beat bursts sparks with motion trails out of the cover. Every fourth beat also sends out a shockwave ring.
-- **Lyrics:** synced lyrics that move in a spring cascade, line by line, like water. The current line fills in karaoke-style, and hovering unblurs every line so you can browse. Click a line to jump to it and nudge the timing if needed. Lyrics can also float over the desktop (⇧⌘L). They come from LRCLIB or from an `.lrc` file next to a local song.
+- **Lyrics:** synced lyrics in a column that glides to the current line. Words light up as they are sung (or the whole line, if you prefer), timed to the singer's voice, and hovering unblurs every line so you can browse. Click a line to jump to it and nudge the timing if needed. Lyrics can also float over the desktop (⇧⌘L). They come from LRCLIB or from an `.lrc` file next to a local song.
+- **Music video:** for a YouTube video, the visualizer plays the video itself and the colours follow it.
 - **Local player:** drag and drop files or folders, shuffle and repeat, media keys and Control Center, embedded or folder artwork.
 - **Audio reaction:** analyses your Mac's audio output (FFT, bass, mid and treble bands, beat detection). If there's no signal, it falls back to a gentle simulated pulse.
 

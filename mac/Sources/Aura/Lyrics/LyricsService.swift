@@ -4,13 +4,31 @@ struct LyricLine: Identifiable, Equatable {
     let id: Int
     let time: Double
     let text: String
+    /// Exact per-word times, when the lyrics file has them (enhanced LRC: `<mm:ss.xx>word`).
+    var words: [LyricWord]? = nil
+    /// When singing of this line stops, if the file says (the closing word tag).
+    var end: Double? = nil
+}
+
+struct LyricWord: Equatable {
+    let text: String
+    /// When it lit (stable once lit) or is expected to.
+    let start: Double
+    let end: Double
+    /// How much of the word is sung right now, 0…1, moving smoothly (a karaoke wipe). Nil: work it out from times.
+    var fill: Double? = nil
 }
 
 struct Lyrics: Equatable {
     var lines: [LyricLine]      // synced lines (empty if only plain lyrics are known)
     var plain: String?
     var source: String
+    /// Length of the recording these lyrics were timed to (LRCLIB's duration), if known.
+    var timedDuration: Double? = nil
+    /// Found for a YouTube video whose length differs from the song's (intro, outro, skits).
+    var fromVideo = false
     var isSynced: Bool { !lines.isEmpty }
+    var hasWordTiming: Bool { lines.contains { $0.words != nil } }
 
     /// Index of the line being sung at `time`.
     func index(at time: Double) -> Int? {
@@ -45,7 +63,11 @@ enum LyricsService {
         if !artist.isEmpty, track.duration > 0, let got = lrclibGet(title: title, artist: artist, album: track.album, duration: track.duration) {
             return got
         }
-        return lrclibSearch(title: title, artist: artist, duration: track.duration)
+        let video = track.id.hasPrefix("ytv:")
+        if let got = lrclibSearch(title: title, artist: artist, duration: track.duration, video: video) { return got }
+        // Music videos sometimes credit only the main artist in a different spelling: try the title alone.
+        if video, !artist.isEmpty { return lrclibSearch(title: title + " " + artist, artist: "", duration: track.duration, video: true) }
+        return nil
     }
 
     private static func lrclibGet(title: String, artist: String, album: String, duration: Double) -> Lyrics? {
@@ -61,7 +83,7 @@ enum LyricsService {
         return makeLyrics(o)
     }
 
-    private static func lrclibSearch(title: String, artist: String, duration: Double) -> Lyrics? {
+    private static func lrclibSearch(title: String, artist: String, duration: Double, video: Bool = false) -> Lyrics? {
         var c = URLComponents(string: "https://lrclib.net/api/search")!
         c.queryItems = artist.isEmpty
             ? [URLQueryItem(name: "q", value: title)]
@@ -78,8 +100,16 @@ enum LyricsService {
             return score(a) > score(b)
         }
         for o in ranked {
-            if duration > 0, let d = o["duration"] as? Double, abs(d - duration) > 8 { continue }
-            if let l = makeLyrics(o) { return l }
+            let d = o["duration"] as? Double
+            if duration > 0, let d {
+                // A music video can be much longer than the song (intro, outro), never much shorter.
+                let fits = video ? (d <= duration + 8 && d >= duration - 150) : abs(d - duration) <= 8
+                if !fits { continue }
+            }
+            if var l = makeLyrics(o) {
+                if video, let d, abs(d - duration) > 3 { l.fromVideo = true }
+                return l
+            }
         }
         return nil
     }
@@ -91,25 +121,60 @@ enum LyricsService {
         let synced = (o["syncedLyrics"] as? String).map(parseLRC) ?? []
         let plain = o["plainLyrics"] as? String
         if synced.isEmpty && (plain?.isEmpty ?? true) { return nil }
-        return Lyrics(lines: synced, plain: plain, source: "LRCLIB")
+        return Lyrics(lines: synced, plain: plain, source: "LRCLIB", timedDuration: o["duration"] as? Double)
+    }
+
+    private static let lineTag = try! NSRegularExpression(pattern: "\\[(\\d+):(\\d+(?:[.:]\\d+)?)\\]")
+    private static let wordTag = try! NSRegularExpression(pattern: "<(\\d+):(\\d+(?:[.:]\\d+)?)>")
+
+    private static func seconds(_ ns: NSString, _ m: NSTextCheckingResult) -> Double {
+        let min = Double(ns.substring(with: m.range(at: 1))) ?? 0
+        let sec = Double(ns.substring(with: m.range(at: 2)).replacingOccurrences(of: ":", with: ".")) ?? 0
+        return min * 60 + sec
     }
 
     static func parseLRC(_ text: String) -> [LyricLine] {
-        let regex = try! NSRegularExpression(pattern: "\\[(\\d+):(\\d+(?:[.:]\\d+)?)\\]")
-        var out: [(Double, String)] = []
+        var out: [(Double, String, [LyricWord]?, Double?)] = []
         for raw in text.components(separatedBy: .newlines) {
             let ns = raw as NSString
-            let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+            let matches = lineTag.matches(in: raw, range: NSRange(location: 0, length: ns.length))
             guard let last = matches.last else { continue }
-            let lyric = ns.substring(from: last.range.location + last.range.length).trimmingCharacters(in: .whitespaces)
-            for m in matches {
-                let min = Double(ns.substring(with: m.range(at: 1))) ?? 0
-                let sec = Double(ns.substring(with: m.range(at: 2)).replacingOccurrences(of: ":", with: ".")) ?? 0
-                out.append((min * 60 + sec, lyric))
-            }
+            let body = ns.substring(from: last.range.location + last.range.length)
+            let (lyric, words, end) = parseWords(body)
+            for m in matches { out.append((seconds(ns, m), lyric, words, end)) }
         }
         out.sort { $0.0 < $1.0 }
-        return out.enumerated().map { LyricLine(id: $0.offset, time: $0.element.0, text: $0.element.1.isEmpty ? "♪" : $0.element.1) }
+        return out.enumerated().map {
+            LyricLine(id: $0.offset, time: $0.element.0, text: $0.element.1.isEmpty ? "♪" : $0.element.1,
+                      words: $0.element.2, end: $0.element.3)
+        }
+    }
+
+    /// Splits a line body with optional `<mm:ss.xx>` word tags into plain text plus timed words.
+    private static func parseWords(_ body: String) -> (String, [LyricWord]?, Double?) {
+        let ns = body as NSString
+        let tags = wordTag.matches(in: body, range: NSRange(location: 0, length: ns.length))
+        let plain = wordTag.stringByReplacingMatches(in: body, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+            .split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        guard tags.count >= 2 else { return (plain, nil, nil) }
+        var words: [LyricWord] = []
+        for (k, tag) in tags.enumerated() {
+            let from = tag.range.location + tag.range.length
+            let to = k + 1 < tags.count ? tags[k + 1].range.location : ns.length
+            let chunk = ns.substring(with: NSRange(location: from, length: to - from)).trimmingCharacters(in: .whitespaces)
+            guard !chunk.isEmpty else { continue }
+            let start = seconds(ns, tag)
+            let end = k + 1 < tags.count ? seconds(ns, tags[k + 1]) : start + 0.4
+            // A tagged chunk can hold several words; share its time between them.
+            let parts = chunk.split(separator: " ").map(String.init)
+            for (j, w) in parts.enumerated() {
+                let a = start + (end - start) * Double(j) / Double(parts.count)
+                let b = start + (end - start) * Double(j + 1) / Double(parts.count)
+                words.append(LyricWord(text: w, start: a, end: b))
+            }
+        }
+        let closing = tags.last.map { seconds(ns, $0) }
+        return (plain, words.isEmpty ? nil : words, closing)
     }
 
     /// Strips YouTube-style decorations like "(Official Video)" or "[Lyrics]".

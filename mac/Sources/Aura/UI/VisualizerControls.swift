@@ -248,6 +248,23 @@ private struct LyricsStudio: View {
     }
 }
 
+/// This song's lyric sync: status, nudges, and back-to-auto.
+private struct SyncRow: View {
+    @ObservedObject private var sync = LyricSync.shared
+    var body: some View {
+        HStack(spacing: 8) {
+            LiveTimeline(minimumInterval: 0.25) { _ in
+                Text(sync.statusText).font(.system(size: 12, weight: .medium)).monospacedDigit()
+            }
+            .frame(minWidth: 150, alignment: .leading)
+            Spacer()
+            StepButton(symbol: "minus", help: "Lyrics later") { sync.nudge(-0.1) }
+            StepButton(symbol: "plus", help: "Lyrics earlier") { sync.nudge(0.1) }
+            if sync.status == .manual { Button("Auto") { sync.resetToAuto() }.buttonStyle(.borderless) }
+        }
+    }
+}
+
 private struct LyricsStudioContent: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var center: NowPlayingCenter
@@ -280,19 +297,17 @@ private struct LyricsStudioContent: View {
                 }
 
                 SectionLabel("Timing")
-                HStack(spacing: 8) {
-                    Text(settings.lyricsOffset == 0 ? "In sync" : String(format: "%@ %.1f s", settings.lyricsOffset > 0 ? "Earlier by" : "Later by", abs(settings.lyricsOffset)))
-                        .font(.system(size: 12, weight: .medium)).monospacedDigit()
-                        .frame(minWidth: 110, alignment: .leading)
-                    Spacer()
-                    StepButton(symbol: "minus", help: "Lyrics later") { settings.lyricsOffset = ((settings.lyricsOffset - 0.1) * 10).rounded() / 10 }
-                    StepButton(symbol: "plus", help: "Lyrics earlier") { settings.lyricsOffset = ((settings.lyricsOffset + 0.1) * 10).rounded() / 10 }
-                    if settings.lyricsOffset != 0 {
-                        Button("Reset") { settings.lyricsOffset = 0 }.buttonStyle(.borderless)
-                    }
+                Picker("", selection: $settings.lyricsTiming) {
+                    ForEach(LyricsTimingMode.allCases) { Text($0.name).tag($0) }
                 }
-                Text("If the words light up before you hear them, press minus.")
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Toggle("Auto-sync to the singer's voice", isOn: $settings.lyricsAutoSync)
+                    .font(.system(size: 12, weight: .medium))
+                SyncRow()
+                Text("Aura listens to the vocals to line the lyrics up, and remembers each song. If words still light up before you hear them, press minus; your setting is kept for this song.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
             .frame(width: 480)

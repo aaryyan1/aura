@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LyricsSnapshots.runIfRequested()
         DispatchQueue.main.async { PerfProbe.runIfRequested() }
         PlaybackKeys.install()
-        DispatchQueue.main.async { FullscreenSelfTest.runIfRequested(); MonkeyTest.runIfRequested(); ArtworkTest.runIfRequested(); LyricsSwitchTest.runIfRequested(); KeyTest.runIfRequested(); ReferenceRenders.runIfRequested(); UICaptures.runIfRequested() }
+        DispatchQueue.main.async { FullscreenSelfTest.runIfRequested(); MonkeyTest.runIfRequested(); ArtworkTest.runIfRequested(); LyricsSwitchTest.runIfRequested(); KeyTest.runIfRequested(); ReferenceRenders.runIfRequested(); UICaptures.runIfRequested(); PaletteTest.runIfRequested(); SyncTest.runIfRequested(); TransitionCapture.runIfRequested(); WordDemo.runIfRequested(); YouTubeTitleTest.runIfRequested(); VideoDemo.runIfRequested() }
         _ = MetalContext.shared
         AudioAnalyzer.shared.start()
         NowPlayingCenter.shared.start()
@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     let want = AppSettings.shared.audioReactive
                     if want != tapOn { tapOn = want; SystemAudioTap.shared.setEnabled(want) }
+                    LyricSync.shared.settingsChanged()
                 }
             }
             .store(in: &cancellables)

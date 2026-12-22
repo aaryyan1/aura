@@ -57,7 +57,7 @@ final class RimOverlayController {
         lastConfig = config
         for (p, _) in panels { p.orderOut(nil); p.close() }
         panels = []
-        guard s.rimEnabled else { return }
+        guard s.rimEnabled, ProcessInfo.processInfo.environment["AURA_NO_RIM"] == nil else { return }
         let screens = s.rimAllScreens ? NSScreen.screens : [NSScreen.main].compactMap { $0 }
         for screen in screens {
             let notch = screen.notchSize

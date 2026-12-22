@@ -34,6 +34,8 @@ struct Uniforms {
     float hasArt;
     float kick;
     float playing;
+    float artMix;
+    float prevHasArt;
 };
 
 struct VOut {
@@ -123,12 +125,26 @@ float3 pal(constant Uniforms &u, float t) {
 
 constexpr sampler artSampler(filter::linear, mip_filter::linear, address::mirrored_repeat, max_anisotropy(8));
 
-float3 artAt(constant Uniforms &u, texture2d<float> tex, float2 q, float lod) {
-    if (u.hasArt > 0.5) {
+float3 artOne(constant Uniforms &u, texture2d<float> tex, bool has, float2 q, float lod) {
+    if (has) {
         return tex.sample(artSampler, q, level(lod)).rgb;
     }
     float2 m = abs(fract(q * 0.5) * 2.0 - 1.0);
     return pal(u, m.x * 0.6 + m.y * 0.4 + vnoise(q * 3.0) * 0.3) * (0.45 + 0.55 * vnoise(q * 4.0 + 3.0));
+}
+
+// The album art at q. Between songs the old cover dissolves into the new one through a soft, blurred
+// noise wipe (each spot turns over at its own moment), rather than a flat cross-fade.
+float3 artAt(constant Uniforms &u, texture2d<float> tex, texture2d<float> prev, float2 q, float lod) {
+    if (u.artMix >= 0.999) {
+        return artOne(u, tex, u.hasArt > 0.5, q, lod);
+    }
+    float n = vnoise(q * 2.3 + 7.0) * 0.6 + vnoise(q * 5.1) * 0.4;
+    float w = smoothstep(n - 0.35, n + 0.35, u.artMix * 1.7 - 0.35);
+    float extra = 2.5 * sin(3.14159 * u.artMix);   // both covers soften mid-change
+    float3 a = artOne(u, prev, u.prevHasArt > 0.5, q, lod + extra);
+    float3 b = artOne(u, tex, u.hasArt > 0.5, q, lod + extra * (1.0 - w));
+    return mix(a, b, w);
 }
 
 // Soft, anti-aliased twinkling stars. p and cell are in pixels; tw is a slow clock.
@@ -221,7 +237,8 @@ fragment float4 rimFragment(VOut in [[stage_in]],
         float n = fbm(ring * 6.4 + float2(0.0, edge / th * 1.3 - t * 0.9));
         float heat = n * exp(-edge / (th * 0.85)) * (1.15 + u.bass * 0.7);
         alpha = smoothstep(0.25, 0.9, heat);
-        float3 hot = mix(u.color1.rgb, float3(1.0, 0.93, 0.78), smoothstep(0.6, 1.2, heat));
+        // The hottest parts lighten the album colour itself (no fixed fire tint, so sand stays sand).
+        float3 hot = mix(u.color1.rgb, mix(u.color1.rgb, float3(1.0), 0.65), smoothstep(0.6, 1.2, heat));
         col = mix(u.color2.rgb, hot, smoothstep(0.3, 0.85, heat));
     } else if (u.style == 6) {
         // Pulse: calm hot core; each beat sends a soft bloom out from the notch.
@@ -358,14 +375,14 @@ float2 sphereHit(float3 ro, float3 rd, float3 c, float r) {
     return float2(-b - h, -b + h);
 }
 
-float3 glassBackdrop(constant Uniforms &u, texture2d<float> art, float3 ro, float3 rd, float3 orb) {
+float3 glassBackdrop(constant Uniforms &u, texture2d<float> art, texture2d<float> prevArt, float3 ro, float3 rd, float3 orb) {
     if (rd.z <= 0.0) return float3(0.01);
     float tp = (2.2 - ro.z) / rd.z;
     float3 p = ro + rd * tp;
     float2 q = p.xy / 1.55;
     float sd = sdRoundBox(q, float2(1.0), 0.03);
-    float3 bg = artAt(u, art, q * 0.3 + 0.5, 6.5) * 0.22;
-    float3 panel = artAt(u, art, float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5), 0.0);
+    float3 bg = artAt(u, art, prevArt, q * 0.3 + 0.5, 6.5) * 0.22;
+    float3 panel = artAt(u, art, prevArt, float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5), 0.0);
     float3 col = mix(bg, panel, 1.0 - smoothstep(-0.004, 0.004, sd));
     float2 sp = p.xy - orb.xy * 1.6;
     col *= 1.0 - 0.45 * exp(-dot(sp - float2(0.25, -0.3), sp - float2(0.25, -0.3)) * 1.6);   // soft shadow
@@ -403,9 +420,13 @@ float rippleH(float2 p, float t, float beatAge) {
 fragment float4 vizFragment(VOut in [[stage_in]],
                             constant Uniforms &u [[buffer(0)]],
                             constant float *bands [[buffer(1)]],
-                            texture2d<float> art [[texture(0)]]) {
+                            texture2d<float> art [[texture(0)]],
+                            texture2d<float> prevArt [[texture(1)]]) {
     float2 res = u.resolution;
     float2 uv = (in.uv * res - res * 0.5) / res.y;
+    // Song change: the whole scene breathes in slightly while the covers dissolve.
+    float swap = sin(3.14159 * u.artMix) * step(u.artMix, 0.999);
+    uv *= 1.0 - 0.06 * swap;
     float2 px = in.uv * res;
     float t = u.time;
     float3 col = float3(0.0);
@@ -419,7 +440,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float a = atan2(c.y, c.x);
         float z = 0.3 / r + tz;
         float2 ring = float2(cos(a), sin(a));
-        float3 wall = artAt(u, art, float2(a / 3.14159265, z * 0.3), 0.0);
+        float3 wall = artAt(u, art, prevArt, float2(a / 3.14159265, z * 0.3), 0.0);
         float bump = fbm(ring * 1.3 + float2(z * 0.8, z * 0.35));
         float grooves = smoothstep(0.0, 0.1, abs(fract(z * 0.5) - 0.5));
         float light = (0.4 + 0.6 * bump) * (0.5 + 0.5 * grooves);
@@ -428,7 +449,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float fog = smoothstep(0.02, 0.55, r);
         col = wall * light * fog * (0.6 + 0.45 * u.level);
         col += pal(u, z * 0.03 + 0.2) * lightRing * fog * (0.2 + 0.4 * u.beat);
-        col += mix(pal(u, 0.0), artAt(u, art, c * 2.0 + 0.5, 3.0), 0.5) * exp(-r * 9.0) * 0.9;
+        col += mix(pal(u, 0.0), artAt(u, art, prevArt, c * 2.0 + 0.5, 3.0), 0.5) * exp(-r * 9.0) * 0.9;
     } else if (u.style == 3) {
         // Liquid: soft lenses of the cover drifting over a hazy copy of it.
         float tl = t * 0.2;
@@ -445,12 +466,12 @@ fragment float4 vizFragment(VOut in [[stage_in]],
             grad += -2.0 * k * d / dd;
         }
         float body = smoothstep(0.65, 1.35, f);
-        float3 back = artAt(u, art, uv * 0.45 + 0.5, 5.0) * 0.3;
+        float3 back = artAt(u, art, prevArt, uv * 0.45 + 0.5, 5.0) * 0.3;
         float sx = clamp((f - 0.65) / 0.7, 0.0, 1.0);
         float lensSlope = 6.0 * sx * (1.0 - sx) / 0.7;          // derivative of smoothstep: flat in the middle
         float2 lg = grad * lensSlope;
         float2 refr = lg * 0.012 / (1.0 + length(lg) * 0.08);
-        float3 inside = artAt(u, art, uv * 0.6 + 0.5 - refr, 0.5);
+        float3 inside = artAt(u, art, prevArt, uv * 0.6 + 0.5 - refr, 0.5);
         col = mix(back, inside * 0.85, body * 0.7);
         float3 n = normalize(float3(-lg * 0.03, 1.0));
         col += pow(max(dot(n, normalize(float3(-0.4, -0.5, 0.75))), 0.0), 40.0) * body * 0.3;
@@ -473,11 +494,11 @@ fragment float4 vizFragment(VOut in [[stage_in]],
             float size = mix(0.7, 2.6, depth);
             float star = exp(-dpx * dpx / (size * size)) + exp(-dpx / (size * 5.0)) * 0.08;
             float fade = smoothstep(0.0, 0.3, depth) * (1.0 - smoothstep(0.82, 1.0, depth));
-            float3 sc = mix(float3(1.0), artAt(u, art, (id + off) / scale * 0.35 + 0.5, 2.0), 0.65);
+            float3 sc = mix(float3(1.0), artAt(u, art, prevArt, (id + off) / scale * 0.35 + 0.5, 2.0), 0.65);
             acc += sc * star * fade * step(h, 0.7);
         }
         col = acc * (1.1 + u.beat * 0.4);
-        col += artAt(u, art, uv * 0.6 + 0.5, 4.0) * (0.12 + exp(-length(uv) * 2.2) * (0.55 + 0.25 * u.level));
+        col += artAt(u, art, prevArt, uv * 0.6 + 0.5, 4.0) * (0.12 + exp(-length(uv) * 2.2) * (0.55 + 0.25 * u.level));
     } else if (u.style == 5) {
         // Hyperspace: streaks painted from the cover's colours, rushing toward a portal showing it.
         float r = length(uv);
@@ -495,12 +516,12 @@ fragment float4 vizFragment(VOut in [[stage_in]],
             float w = 0.0014 + 0.004 * (1.0 - z);
             float radial = smoothstep(rp - len, rp, r) * (1.0 - smoothstep(rp, rp + 0.006, r));
             float st = radial * (1.0 - smoothstep(0.0, w, dAng)) * smoothstep(0.0, 0.15, z) * (1.0 - smoothstep(0.8, 1.0, z));
-            float3 sc = artAt(u, art, float2(cos(cAng * 6.2831853), sin(cAng * 6.2831853)) * 0.38 + 0.5, 1.0);
+            float3 sc = artAt(u, art, prevArt, float2(cos(cAng * 6.2831853), sin(cAng * 6.2831853)) * 0.38 + 0.5, 1.0);
             col += (sc * 1.4 + 0.3) * st;
         }
         float pr = 0.12 + u.kick * 0.008;
         float inside = 1.0 - smoothstep(pr - 0.004, pr, r);
-        col = mix(col, artAt(u, art, uv / (pr * 2.0) + 0.5, 0.0), inside);
+        col = mix(col, artAt(u, art, prevArt, uv / (pr * 2.0) + 0.5, 0.0), inside);
         col += pal(u, t * 0.02) * exp(-abs(r - pr) * 60.0) * (0.45 + u.beat * 0.5);
         col += pal(u, 0.3) * exp(-r * 5.0) * 0.12;
     } else if (u.style == 6) {
@@ -514,8 +535,8 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float zoom = 1.5 + 0.3 * sin(t * 0.12) - u.bass * 0.2;
         float2 q = float2(cos(a), sin(a)) * r * zoom;
         float2 drift = float2(sin(t * 0.04), cos(t * 0.03)) * 0.35;
-        float3 c1 = artAt(u, art, q + 0.5 + drift, 0.0);
-        float3 c2 = artAt(u, art, rot2(q, 1.3) * 0.6 + 0.5 - drift, 0.0);
+        float3 c1 = artAt(u, art, prevArt, q + 0.5 + drift, 0.0);
+        float3 c2 = artAt(u, art, prevArt, rot2(q, 1.3) * 0.6 + 0.5 - drift, 0.0);
         col = mix(c1, c2, 0.35 + 0.15 * sin(t * 0.25)) * (0.85 + u.beat * 0.35);
         col *= 0.8 + 0.2 * smoothstep(0.0, 0.06, abs(a - seg * 0.5));
     } else if (u.style == 7) {
@@ -527,7 +548,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float k = floor(-log2(max(m, 1e-4) / 0.42));
         float2 q = rot2(p * exp2(k), (k + floor(zp)) * 0.1);
         float mq = max(abs(q.x), abs(q.y));
-        col = artAt(u, art, q / 0.84 + 0.5, 0.0);
+        col = artAt(u, art, prevArt, q / 0.84 + 0.5, 0.0);
         float shade = mix(0.55, 1.0, 1.0 - smoothstep(0.36, 0.42, mq));
         float seam = exp(-abs(mq - 0.42) * 320.0);
         col = col * shade + pal(u, k * 0.15) * seam * (0.3 + 0.35 * u.beat) + seam * 0.08;
@@ -541,23 +562,23 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float dust = fbm(wq * 0.9 + warp * 1.6);
         float a = atan2(sw.y, sw.x);
         float arms = pow(0.5 + 0.5 * cos(a * 2.0), 2.0);
-        float3 artc = artAt(u, art, sw * 0.45 + 0.5 + (warp - 0.5) * 0.2, 1.5);
+        float3 artc = artAt(u, art, prevArt, sw * 0.45 + 0.5 + (warp - 0.5) * 0.2, 1.5);
         float3 dustc = mix(pal(u, r * 0.7 + dust * 0.3), artc, 0.6);
         col = dustc * arms * dust * dust * exp(-r * 1.6) * 2.6;
         col += dustc * pow(dust, 3.0) * exp(-r * 1.1) * 0.7;
-        col += mix(float3(1.0, 0.95, 0.88), artAt(u, art, uv * 1.5 + 0.5, 2.0), 0.4) * exp(-r * 9.0) * (0.9 + 0.3 * u.beat);
+        col += mix(float3(1.0, 0.95, 0.88), artAt(u, art, prevArt, uv * 1.5 + 0.5, 2.0), 0.4) * exp(-r * 9.0) * (0.9 + 0.3 * u.beat);
         col += starField(u, rot2(uv, t * 0.008) * res.y + res * 0.5, 18.0, 2.0, t * 0.3, 0.3) * 0.5;
         col += starField(u, rot2(uv, t * 0.004) * res.y * 0.6 + res * 0.5, 30.0, 9.0, t * 0.25, 0.25) * 0.35;
         col += col * col * 0.25;
     } else if (u.style == 9) {
         // Cover: the art drifting and slowly zooming over a blurred copy of itself.
         float2 bq = uv * 0.42 / (1.0 + 0.06 * sin(t * 0.05)) + 0.5 + float2(sin(t * 0.04), cos(t * 0.03)) * 0.06;
-        col = artAt(u, art, bq, 6.0) * 0.55;
+        col = artAt(u, art, prevArt, bq, 6.0) * 0.55;
         col += starField(u, px + float2(0.0, t * 10.0), 26.0, 9.0, t * 0.3, 0.3) * 0.5;
         float2 fq = rot2(uv, sin(t * 0.15) * 0.03) / (0.66 * (1.0 + u.kick * 0.025));
         float sd = sdRoundBox(fq, float2(0.5), 0.06);
         float2 kq = fq * (0.9 - 0.05 * sin(t * 0.07)) + 0.5 + float2(sin(t * 0.05), cos(t * 0.04)) * 0.03;
-        float3 fg = artAt(u, art, kq, 0.0);
+        float3 fg = artAt(u, art, prevArt, kq, 0.0);
         float inside = 1.0 - smoothstep(-0.004, 0.004, sd);
         col += pal(u, t * 0.03) * exp(-max(sd, 0.0) * 9.0) * (1.0 - inside) * (0.3 + 0.5 * u.bass);
         col = mix(col, fg, inside);
@@ -569,7 +590,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float orR = 0.6 * (1.0 + u.kick * 0.012);
         float3 sc = oc + float3(cos(t * 0.15) * 1.3, sin(t * 0.2) * 0.35, sin(t * 0.15) * 0.7);
         float scR = 0.2;
-        col = glassBackdrop(u, art, ro, rd, oc);
+        col = glassBackdrop(u, art, prevArt, ro, rd, oc);
         float2 h1 = sphereHit(ro, rd, oc, orR);
         float2 h2 = sphereHit(ro, rd, sc, scR);
         bool use2 = h2.x > 0.0 && (h1.x < 0.0 || h2.x < h1.x);
@@ -590,7 +611,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
                 float3 N2 = normalize(P2 - cc);
                 float3 r2 = refract(r1, -N2, ior);
                 if (dot(r2, r2) < 0.5) r2 = reflect(r1, -N2);
-                refrCol[ch] = glassBackdrop(u, art, P2, r2, oc)[ch];
+                refrCol[ch] = glassBackdrop(u, art, prevArt, P2, r2, oc)[ch];
             }
             col = mix(refrCol * float3(0.96, 0.98, 1.0), refl, F);
             col += pow(max(dot(reflect(rd, N), normalize(float3(0.5, 0.6, -0.5))), 0.0), 220.0) * 1.6;
@@ -598,7 +619,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         }
     } else if (u.style == 14) {
         // Drift: copies of the cover floating through space, with real depth of field.
-        col = artAt(u, art, uv * 0.4 + 0.5, 7.0) * 0.18 + starField(u, px, 28.0, 12.0, t * 0.3, 0.3) * 0.4;
+        col = artAt(u, art, prevArt, uv * 0.4 + 0.5, 7.0) * 0.18 + starField(u, px, 28.0, 12.0, t * 0.3, 0.3) * 0.4;
         float s = t * 0.03;
         float base = fract(s * 12.0);
         float idBase = floor(s * 12.0);
@@ -619,7 +640,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
             col *= 1.0 - shadow * fade;
             float mask = 1.0 - smoothstep(-soft, soft, sdRoundBox(q, float2(0.5), 0.035));
             if (mask * fade > 0.001) {
-                float3 c = artAt(u, art, q + 0.5, blurAmt * 9.0) * (0.7 + 0.3 * depth);
+                float3 c = artAt(u, art, prevArt, q + 0.5, blurAmt * 9.0) * (0.7 + 0.3 * depth);
                 float sw = q.x + q.y - sin(t * 0.25 + id) * 0.8;
                 c += exp(-sw * sw * 18.0) * 0.08;
                 col = mix(col, c, mask * fade);
@@ -633,7 +654,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float2 g = (uv + hb) / cell;
         float e = 0.05 + 0.06 * (0.5 + 0.5 * sin(t * 0.2)) + 0.1 * u.bass + 0.08 * u.kick;
         float2 gc = float2(N * 0.5);
-        col = artAt(u, art, uv * 0.35 + 0.5, 7.0) * 0.2 + starField(u, px, 30.0, 4.0, t * 0.3, 0.25) * 0.35;
+        col = artAt(u, art, prevArt, uv * 0.35 + 0.5, 7.0) * 0.2 + starField(u, px, 30.0, 4.0, t * 0.3, 0.25) * 0.35;
         col += pal(u, 0.2) * exp(-length(uv) * 2.5) * (0.15 + 0.3 * u.bass);
         float bestZ = -1e9;
         float3 best = float3(0.0);
@@ -666,7 +687,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
                 bool inside = all(nid == cid) && local.x >= 0.0 && local.y >= 0.0 && local.x <= N && local.y <= N;
                 if (inside && zi > bestZ) {
                     bestZ = zi;
-                    float3 c = artAt(u, art, local / N, 0.0);
+                    float3 c = artAt(u, art, prevArt, local / N, 0.0);
                     c *= 1.0 + (h - 0.5) * e * 3.0;
                     float border = smoothstep(0.0, 0.07, d2 - dmin);
                     c += (1.0 - border) * mix(float3(1.0), pal(u, h), 0.5) * 0.35;
@@ -687,8 +708,8 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float2 ruv = uv + grad * 0.0008;
         float2 q = ruv / 0.9;
         float sd = sdRoundBox(q, float2(0.5), 0.02);
-        float3 water = pal(u, 0.55) * 0.04 + artAt(u, art, ruv * 0.5 + 0.5, 6.0) * 0.15;
-        float3 below = mix(water, artAt(u, art, q + 0.5, 0.0), 1.0 - smoothstep(-0.003, 0.003, sd));
+        float3 water = pal(u, 0.55) * 0.04 + artAt(u, art, prevArt, ruv * 0.5 + 0.5, 6.0) * 0.15;
+        float3 below = mix(water, artAt(u, art, prevArt, q + 0.5, 0.0), 1.0 - smoothstep(-0.003, 0.003, sd));
         float caustic = clamp(length(grad) * 0.015, 0.0, 1.0);
         float spec = pow(max(dot(reflect(float3(0.0, 0.0, -1.0), n), normalize(float3(-0.3, -0.5, 0.8))), 0.0), 120.0);
         col = below * (0.85 + caustic * 0.5) + spec * mix(float3(1.0), pal(u, 0.0), 0.3) * 1.1;
@@ -704,7 +725,7 @@ fragment float4 vizFragment(VOut in [[stage_in]],
         float2 q = uv * 1.8;
         float2 w = float2(fbm(q + t * 0.04), fbm(q + float2(5.2, 1.3) - t * 0.03));
         float n = fbm(q + 2.2 * w + u.bass * 0.3);
-        float3 artc = artAt(u, art, uv * 0.55 + 0.5 + (w - 0.5) * 0.35, 1.0);
+        float3 artc = artAt(u, art, prevArt, uv * 0.55 + 0.5 + (w - 0.5) * 0.35, 1.0);
         float3 gas = mix(pal(u, n), artc, 0.55);
         col = gas * (0.1 + 1.4 * n * n);
         col += artc * pow(n, 4.0) * (0.6 + u.beat * 0.6);

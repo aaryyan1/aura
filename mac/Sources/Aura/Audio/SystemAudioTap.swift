@@ -108,7 +108,12 @@ final class SystemAudioTap {
             let channels = nonInterleaved ? 1 : max(1, Int(buf.mNumberChannels))
             let frames = Int(buf.mDataByteSize) / (MemoryLayout<Float>.size * channels)
             guard frames > 0 else { return }
-            AudioAnalyzer.shared.feed(data.assumingMemoryBound(to: Float.self), frames: frames, stride: channels, sampleRate: sr, source: .system)
+            let samples = data.assumingMemoryBound(to: Float.self)
+            AudioAnalyzer.shared.feed(samples, frames: frames, stride: channels, sampleRate: sr, source: .system)
+            // Vocals need both channels: interleaved stereo, or the second buffer when non-interleaved.
+            let right: UnsafePointer<Float>? = channels >= 2 ? UnsafePointer(samples + 1)
+                : (abl.count > 1 ? abl[1].mData.map { UnsafePointer($0.assumingMemoryBound(to: Float.self)) } : nil)
+            VocalTracker.shared.feed(left: samples, right: right, frames: frames, stride: channels, sampleRate: sr, source: .system)
         }, "Create IO proc")
         try check(AudioDeviceStart(aggregateID, procID), "Start device")
     }

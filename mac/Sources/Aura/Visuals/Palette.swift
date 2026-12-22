@@ -53,33 +53,36 @@ enum PaletteExtractor {
         var counts = [Float](repeating: 0, count: k)
         for a in assign { counts[a] += 1 }
 
-        struct Cand { var rgb: SIMD3<Float>; var h: Float; var s: Float; var b: Float; var score: Float }
+        struct Cand { var rgb: SIMD3<Float>; var h: Float; var s: Float; var b: Float; var share: Float; var score: Float }
         var cands: [Cand] = []
         for c in 0..<k where counts[c] > 0 {
             let (h, s, b) = hsb(centers[c])
             let share = counts[c] / Float(points.count)
-            let score = share * (0.25 + s * 1.5) * (0.3 + b)
-            cands.append(Cand(rgb: centers[c], h: h, s: s, b: b, score: score))
+            // Mostly "how much of the cover is this colour", with a mild preference for colour over grey/black.
+            // (A strong preference for saturation let a tiny orange speck beat a cover that is all sand.)
+            let score = share * (0.55 + s * 0.6) * (0.25 + b)
+            cands.append(Cand(rgb: centers[c], h: h, s: s, b: b, share: share, score: score))
         }
         cands.sort { $0.score > $1.score }
         guard let first = cands.first else { return .default }
 
         func hueDist(_ a: Float, _ b: Float) -> Float { let d = abs(a - b); return min(d, 1 - d) }
         var picked = [first]
-        for c in cands.dropFirst() where picked.count < 3 {
-            if picked.allSatisfy({ hueDist($0.h, c.h) > 0.06 || abs($0.b - c.b) > 0.3 }) { picked.append(c) }
+        for c in cands.dropFirst() where picked.count < 3 && c.share > 0.09 {
+            if picked.allSatisfy({ hueDist($0.h, c.h) > 0.06 || abs($0.b - c.b) > 0.3 || abs($0.s - c.s) > 0.25 }) { picked.append(c) }
         }
         while picked.count < 3 {
-            // Derive analogous hues when the art is nearly monochrome.
+            // Nearly one colour: use lighter and deeper shades of it rather than inventing new hues.
             var c = first
-            c.h = (first.h + (picked.count == 1 ? 0.08 : -0.1) + 1).truncatingRemainder(dividingBy: 1)
+            if picked.count == 1 { c.b = min(1, c.b * 1.25 + 0.1); c.s *= 0.8 } else { c.h = (first.h + 0.03).truncatingRemainder(dividingBy: 1); c.s = min(1, c.s * 1.15) }
             picked.append(c)
         }
 
+        // Faithful, but bright enough to glow: keep each colour's hue and roughly its saturation, only lifting
+        // dark colours. Muted covers stay muted (sand → sand, not orange); vivid covers stay vivid.
         let vivid = picked.map { c -> SIMD4<Float> in
-            let gray = c.s < 0.12
-            let s = gray ? c.s : max(c.s, 0.6)
-            let b = max(c.b, 0.85)
+            let s = c.s < 0.08 ? c.s : min(1, c.s * 1.12 + 0.02)
+            let b = max(c.b, 0.72)
             let rgb = rgbFrom(h: c.h, s: s, b: b)
             return SIMD4(rgb.x, rgb.y, rgb.z, 1)
         }
