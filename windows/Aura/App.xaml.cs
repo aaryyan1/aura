@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Aura.Audio;
@@ -45,7 +45,7 @@ public partial class App : Application
 
         string? demo = ArgValue(e.Args, "--demo");
         AudioAnalyzer.Shared.Start();
-        if (demo != null || e.Args.Contains("--demo")) center.StartDemo(demo);
+        if (demo != null || e.Args.Contains("--demo") || e.Args.Contains("--transition")) center.StartDemo(demo);
         else
         {
             center.LocalPlayer.RestoreLibrary();
@@ -76,6 +76,9 @@ public partial class App : Application
 
         if (ArgValue(e.Args, "--screenshot") is string shot) SelfTest.ScheduleScreenshots(shot, ArgValue(e.Args, "--page"));
         if (e.Args.Contains("--selftest")) SelfTest.Run();
+        if (ArgValue(e.Args, "--synth-song") is string sdir) { SyncTest.WriteSong(sdir); Quit(); return; }
+        if (e.Args.Contains("--synctest")) SyncTest.Run(int.TryParse(ArgValue(e.Args, "--synctest"), out var seed) ? seed : 0);
+        if (ArgValue(e.Args, "--transition") is string tdir) SelfTest.Transition(tdir);
         if (e.Args.Contains("--stress")) StressTest.Run();
         if (e.Args.Contains("--fullscreen")) Dispatcher.BeginInvoke(FullscreenWindow.Toggle, DispatcherPriority.ApplicationIdle);
         if (ArgValue(e.Args, "--stills") is string stills) { try { SelfTest.Stills(stills); } catch (Exception ex) { Log(ex); } Quit(); }

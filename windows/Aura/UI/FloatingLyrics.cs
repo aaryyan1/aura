@@ -4,20 +4,22 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using Aura.Core;
+using Aura.Lyrics;
 using Aura.Visuals;
 
 namespace Aura.UI;
 
 /// <summary>
-/// Port of FloatingLyricsView: a click-through panel over the desktop with the current line (heavy, karaoke-filled,
-/// glowing in the palette colour) and the next line smaller beneath it. Visible only while synced lyrics play.
+/// Port of FloatingLyricsView: a click-through panel over the desktop with the current line (heavy, its words lit as
+/// they're sung, glowing in the palette colour) and the next line smaller beneath it. Visible only while synced lyrics play.
 /// </summary>
 public sealed class FloatingLyricsWindow : Window
 {
     private readonly Grid _stack = new() { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(24, 0, 24, 0) };
     private readonly Grid _current = new() { HorizontalAlignment = HorizontalAlignment.Center };
-    private readonly TextBlock _base = Line(), _fill = Line(), _next = Line();
-    private readonly LinearGradientBrush _mask = new() { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
+    private readonly LitText _line = new() { HorizontalAlignment = HorizontalAlignment.Center };
+    private readonly TextBlock _next = Line();
+    private LyricsData? _shown;
     private readonly DropShadowEffect _glow = new() { BlurRadius = 28, ShadowDepth = 0, Opacity = 0.9 };
     private readonly Grid _glowHost = new();
     private int _idx = -2;
@@ -41,12 +43,7 @@ public sealed class FloatingLyricsWindow : Window
         Focusable = false;
         Title = "Aura Floating Lyrics";
 
-        _mask.GradientStops.Add(new GradientStop(Colors.White, 0));
-        _mask.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 0));
-        _base.Opacity = 0.45;
-        _fill.OpacityMask = _mask;
-        _current.Children.Add(_base);
-        _current.Children.Add(_fill);
+        _current.Children.Add(_line);
         // .shadow(primary 0.9, r14) then .shadow(black 0.55, r3, y1)
         _glowHost.Children.Add(_current);
         _glowHost.Effect = _glow;
@@ -82,11 +79,8 @@ public sealed class FloatingLyricsWindow : Window
         Top = s.FloatingLyricsPosition == LyricsPosition.Bottom ? wa.Bottom - Height - 40 : wa.Top + 30;
         var face = s.LyricsFont.Face();
         bool single = s.LyricsFont is LyricsFont.Optima or LyricsFont.Script;
-        foreach (var t in new[] { _base, _fill })
-        {
-            t.FontFamily = face.family; t.FontSize = size * face.scale; t.FontWeight = single ? FontWeights.Normal : FontWeights.ExtraBold;
-            t.MaxWidth = Width - 48;
-        }
+        _line.SetStyle(face.family, single ? FontWeights.Normal : FontWeights.ExtraBold, size * face.scale, 1.2, centered: true, maxRows: 2, dim: 0.45);
+        _line.MaxWidth = Width - 48;
         _next.FontFamily = face.family; _next.FontSize = size * 0.58 * face.scale; _next.FontWeight = single ? FontWeights.Normal : FontWeights.SemiBold;
         _next.MaxWidth = Width - 48;
     }
@@ -105,11 +99,11 @@ public sealed class FloatingLyricsWindow : Window
 
         double t = c.LyricsTime;
         int idx = l.IndexAt(t) ?? -1;
-        if (idx != _idx)
+        if (idx != _idx || !ReferenceEquals(l, _shown))
         {
             _idx = idx;
-            var text = idx >= 0 ? l.Lines[idx].Text : "";
-            _base.Text = _fill.Text = text;
+            _shown = l;
+            _line.SetWords(LyricTimeline.Shared.EstimatedWords(l, idx).Select(w => w.Text), 0);
             _next.Text = idx + 1 < l.Lines.Count ? l.Lines[idx + 1].Text : "";
             _swap = 0;
         }
@@ -125,11 +119,7 @@ public sealed class FloatingLyricsWindow : Window
         }
         _stack.Opacity = _visible;
         if (idx < 0) return;
-        double start = l.Lines[idx].Time;
-        double end = idx + 1 < l.Lines.Count ? l.Lines[idx + 1].Time : start + 4;
-        double p = Math.Clamp((t - start) / Math.Max(0.5, end - start), 0, 1);
-        _mask.GradientStops[0].Offset = Math.Max(0, p - 0.06);
-        _mask.GradientStops[1].Offset = Math.Min(1, p + 0.06);
+        _line.Light(LitText.Live(l, idx), t);
     }
 }
 

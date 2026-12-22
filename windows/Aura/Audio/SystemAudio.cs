@@ -58,6 +58,7 @@ public sealed class LoopbackCapture : IMMNotificationClient
                     {
                         var span = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(e.Buffer.AsSpan(0, e.BytesRecorded));
                         AudioAnalyzer.Shared.FeedSamples(span, ch, sr, AudioAnalyzer.Feed.System);
+                        VocalTracker.Shared.Feed(span, ch, sr, AudioAnalyzer.Feed.System);
                     }
                     else if (fmt.BitsPerSample == 16)
                     {
@@ -65,6 +66,7 @@ public sealed class LoopbackCapture : IMMNotificationClient
                         if (buf.Length < n) buf = new float[n];
                         for (int i = 0; i < n; i++) buf[i] = BitConverter.ToInt16(e.Buffer, i * 2) / 32768f;
                         AudioAnalyzer.Shared.FeedSamples(buf.AsSpan(0, n), ch, sr, AudioAnalyzer.Feed.System);
+                        VocalTracker.Shared.Feed(buf.AsSpan(0, n), ch, sr, AudioAnalyzer.Feed.System);
                     }
                 };
                 cap.RecordingStopped += (_, _) => { };

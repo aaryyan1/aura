@@ -15,6 +15,8 @@ public enum VisualizerMode { GlassOrb = 13, Ripples = 16, Shards = 15, Drift = 1
 public enum ColorMode { Artwork = 0, Custom = 1 }
 public enum LyricsPosition { Bottom = 0, Top = 1 }
 public enum StageLyricsStyle { Off = 0, Classic = 1, Scatter = 2, Pop = 3, Depth = 4, Float = 5, Wave = 6 }
+/// <summary>How lyrics light up: a whole line at once, or each word as it is sung.</summary>
+public enum LyricsTimingMode { Line = 0, Word = 1 }
 public enum LyricsFont { Rounded, Display, Serif, Avenir, Futura, Condensed, Didot, Optima, Bodoni, Mono, Script }
 
 public static class Enums
@@ -36,6 +38,8 @@ public static class Enums
         VisualizerMode.InfiniteZoom => "Infinite Zoom",
         _ => m.ToString(),
     };
+
+    public static string Name(this LyricsTimingMode m) => m == LyricsTimingMode.Line ? "Whole line" : "Word by word";
 
     public static string Name(this StageLyricsStyle s) => s == StageLyricsStyle.Depth ? "Depth 3D" : s.ToString();
 
@@ -114,11 +118,34 @@ public sealed class AppSettings : INotifyPropertyChanged
         return def;
     }
 
+    /// <summary>A stored table of numbers, such as each song's lyric offset.</summary>
+    public Dictionary<string, double> GetMap(string key)
+    {
+        var map = new Dictionary<string, double>();
+        lock (_data)
+        {
+            if (_data[key] is JsonObject o)
+                foreach (var (k, v) in o) { try { if (v != null) map[k] = v.GetValue<double>(); } catch { } }
+        }
+        return map;
+    }
+
+    public void SetMap(string key, IReadOnlyDictionary<string, double> map)
+    {
+        lock (_data) _data[key] = new JsonObject(map.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)JsonValue.Create(kv.Value))));
+        SaveSoon();
+    }
+
     private void Set<T>(T value, [CallerMemberName] string key = "")
     {
         var k = KeyFor(key);
         lock (_data) _data[k] = JsonValue.Create(value);
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(key));
+        SaveSoon();
+    }
+
+    private void SaveSoon()
+    {
         _saveTimer?.Dispose();
         _saveTimer = new Timer(_ => Save(), null, 400, Timeout.Infinite);
     }
@@ -187,12 +214,16 @@ public sealed class AppSettings : INotifyPropertyChanged
     public bool FloatingLyrics { get => Get(false); set => Set(value); }
     public LyricsPosition FloatingLyricsPosition { get => (LyricsPosition)Get(0); set => Set((int)value); }
     public double FloatingLyricsSize { get => Get(30.0); set => Set(value); }
-    public double LyricsOffset { get => Get(0.0); set => Set(Math.Round(value, 1)); }
+    public LyricsTimingMode LyricsTiming { get => (LyricsTimingMode)Math.Clamp(Get((int)LyricsTimingMode.Word), 0, 1); set => Set((int)value); }
+    /// <summary>Listen for the singer and shift lyrics that are early or late (LyricSync).</summary>
+    public bool LyricsAutoSync { get => Get(true); set => Set(value); }
 
     // Sources
     public bool SrcAppleMusic { get => Get(true); set => Set(value); }
     public bool SrcSpotify { get => Get(true); set => Set(value); }
     public bool SrcYouTubeBrowser { get => Get(true); set => Set(value); }
+    /// <summary>Music videos on youtube.com (not YouTube Music).</summary>
+    public bool SrcYouTubeVideo { get => Get(true); set => Set(value); }
     public bool SrcYouTubeDesktop { get => Get(true); set => Set(value); }
     /// <summary>Windows only: any other app that publishes to the system media controls.</summary>
     public bool SrcOtherApps { get => Get(true); set => Set(value); }

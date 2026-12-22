@@ -28,11 +28,15 @@ struct Uniforms {
     float hasArt;
     float kick;
     float playing;
+    float artMix;
+    float prevHasArt;
+    float2 pad0;
 };
 
 cbuffer UBuf : register(b0) { Uniforms u; };
 cbuffer BandBuf : register(b1) { float4 bands4[16]; };
 Texture2D art : register(t0);
+Texture2D prevArt : register(t1);
 SamplerState artSampler : register(s0);
 
 #define BAND(i) (bands4[(i) >> 2][(i) & 3])
@@ -119,12 +123,26 @@ float3 pal(float t) {
     return lerp(c, a, smoothstep(0.0, 1.0, s - 2.0));
 }
 
-float3 artAt(float2 q, float lod) {
-    if (u.hasArt > 0.5) {
-        return art.SampleLevel(artSampler, q, lod).rgb;
+float3 artOne(Texture2D tex, float has, float2 q, float lod) {
+    if (has > 0.5) {
+        return tex.SampleLevel(artSampler, q, lod).rgb;
     }
     float2 m = abs(frac(q * 0.5) * 2.0 - 1.0);
     return pal(m.x * 0.6 + m.y * 0.4 + vnoise(q * 3.0) * 0.3) * (0.45 + 0.55 * vnoise(q * 4.0 + 3.0));
+}
+
+// The album art at q. Between songs the old cover dissolves into the new one through a soft, blurred
+// noise wipe (each spot turns over at its own moment), rather than a flat cross-fade.
+float3 artAt(float2 q, float lod) {
+    [branch] if (u.artMix >= 0.999) {
+        return artOne(art, u.hasArt, q, lod);
+    }
+    float n = vnoise(q * 2.3 + 7.0) * 0.6 + vnoise(q * 5.1) * 0.4;
+    float w = smoothstep(n - 0.35, n + 0.35, u.artMix * 1.7 - 0.35);
+    float extra = 2.5 * sin(3.14159 * u.artMix);   // both covers soften mid-change
+    float3 a = artOne(prevArt, u.prevHasArt, q, lod + extra);
+    float3 b = artOne(art, u.hasArt, q, lod + extra * (1.0 - w));
+    return lerp(a, b, w);
 }
 
 // Soft, anti-aliased twinkling stars. p and cell are in pixels; tw is a slow clock.
@@ -215,7 +233,8 @@ float4 rimFragment(VOut input) : SV_Target {
         float n = fbm(ring * 6.4 + float2(0.0, edge / th * 1.3 - t * 0.9));
         float heat = n * exp(-edge / (th * 0.85)) * (1.15 + u.bass * 0.7);
         alpha = smoothstep(0.25, 0.9, heat);
-        float3 hot = lerp(u.color1.rgb, float3(1.0, 0.93, 0.78), smoothstep(0.6, 1.2, heat));
+        // The hottest parts lighten the album colour itself (no fixed fire tint, so sand stays sand).
+        float3 hot = lerp(u.color1.rgb, lerp(u.color1.rgb, float3(1.0, 1.0, 1.0), 0.65), smoothstep(0.6, 1.2, heat));
         col = lerp(u.color2.rgb, hot, smoothstep(0.3, 0.85, heat));
     } else if (u.style == 6) {
         // Pulse: calm hot core; each beat sends a soft bloom out from the top centre.
@@ -393,6 +412,9 @@ float rippleH(float2 p, float t, float beatAge) {
 float4 vizFragment(VOut input) : SV_Target {
     float2 res = u.resolution;
     float2 uv = (input.uv * res - res * 0.5) / res.y;
+    // Song change: the whole scene breathes in slightly while the covers dissolve.
+    float swap = sin(3.14159 * u.artMix) * step(u.artMix, 0.999);
+    uv *= 1.0 - 0.06 * swap;
     float2 px = input.uv * res;
     float t = u.time;
     float3 col = float3(0.0, 0.0, 0.0);

@@ -179,8 +179,19 @@ public sealed class PlaybackKeys
                 _hud.Show("speed", "\uEC4A", $"Speed {sp:0.0}×", (sp - 0.2) / 2.3);
                 return true;
             }
+            case Key.W:
+            {
+                var s = AppSettings.Shared;
+                s.LyricsTiming = s.LyricsTiming == LyricsTimingMode.Word ? LyricsTimingMode.Line : LyricsTimingMode.Word;
+                _hud.Show("timing", "\uE8D2", "Lyrics: " + s.LyricsTiming.Name());
+                return true;
+            }
+            case Key.OemOpenBrackets or Key.OemCloseBrackets:
+                Lyrics.LyricSync.Shared.Nudge(key == Key.OemCloseBrackets ? 0.1 : -0.1);
+                _hud.Show("sync", "\uE916", $"Lyrics sync {Lyrics.LyricSync.Signed(Lyrics.LyricSync.Shared.Target)} (this song)");
+                return true;
             case Key.H:
-                _hud.Show("help", "", "Space  play/pause    ↑↓  volume    ←→  prev/next, hold to seek\n⇧←→  10 s    V  visualizer    L  lyric style    + −  speed    Esc  exit", null, 3);
+                _hud.Show("help", "", "Space  play/pause    ↑↓  volume    ←→  prev/next, hold to seek\n⇧←→  10 s    V  visualizer    L  lyric style    W  words/lines    [ ]  lyrics sync    + −  speed    Esc  exit", null, 3);
                 return true;
         }
         return false;

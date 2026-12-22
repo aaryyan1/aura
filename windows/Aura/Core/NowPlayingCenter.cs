@@ -87,7 +87,14 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
     }
 
     /// <summary>Lines light up a hair early (like a singer's breath), which reads as "in time" to the eye.</summary>
-    public double LyricsTime => Position + AppSettings.Shared.LyricsOffset + 0.12;
+    /// <remarks>Uses this song's sync offset (automatic or the user's), eased so changes never make lyrics jump.</remarks>
+    public double LyricsTime => Position + LyricSync.Shared.Offset() + 0.08;
+
+    /// <summary>The lyrics' song key as a number, for matching vocal-tracking data.</summary>
+    public long? LyricsKeyHash { get; private set; }
+
+    /// <summary>Publishes the interpolated song clock for audio threads (vocal tracking reads it).</summary>
+    private void PushClock() => SongClock.Shared.Set(LyricsKeyHash ?? 0, Position, Clock.Now, IsPlaying && Track != null);
 
     // ---------- Controls ----------
 
@@ -99,6 +106,7 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
     {
         _basePosition = seconds;
         _baseTime = Clock.Now;
+        PushClock();
         Control((s, k) => s.Seek(k, seconds));
     }
 
@@ -119,6 +127,7 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
         _baseTime = Clock.Now;
         IsPlaying = !IsPlaying;
         AudioAnalyzer.Shared.IsPlayingHint = IsPlaying;
+        PushClock();
         Raise(nameof(IsPlaying));
     }
 
@@ -251,7 +260,8 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
                 _artOrder.Remove(key);
                 _artOrder.Add(key);
                 if (_artOrder.Count > 40) { _artCache.Remove(_artOrder[0]); _artOrder.RemoveAt(0); }
-                if (t.ArtworkUrl == null && !_artRecheck.ContainsKey(key) && _shownArtKey != key) ScheduleRechecks(key, 0.8, 2, 4);
+                // Fresh arrival on this song: confirm again from now (a timetable left from an earlier visit is stale).
+                if (t.ArtworkUrl == null && _shownArtKey != key) ScheduleRechecks(key, 0.8, 2, 4);
                 if (_wantedArtKey == key && (changed || _shownArtKey != key)) Show(entry, key, t.Id);
             });
         }
@@ -331,6 +341,7 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
             if (IsPlaying) { IsPlaying = false; Raise(nameof(IsPlaying)); }
             if (Source != null) { Source = null; Raise(nameof(Source)); }
             AudioAnalyzer.Shared.IsPlayingHint = false;
+            PushClock();
             return;
         }
         if (Track != t)
@@ -371,6 +382,7 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
             _basePosition = 0;
             _baseTime = Clock.Now;
         }
+        PushClock();
     }
 
     // ---------- Lyrics (UI thread) ----------
@@ -384,10 +396,19 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
         return $"{title}|{artist}|{len}";
     }
 
+    /// <summary>Hands the song's lyrics to the sync engine whenever the song or its lyrics change.</summary>
+    private void PublishLyrics()
+    {
+        LyricsKeyHash = _lyricsShownKey is string k ? LyricSync.Hash(k) : null;
+        LyricSync.Shared.Update(_lyricsShownKey, Lyrics, Track?.Duration ?? 0);
+        PushClock();
+    }
+
     private void SetLyrics(LyricsData? l, LyricsState s)
     {
         Lyrics = l;
         LyricsState = s;
+        PublishLyrics();
         Raise(nameof(Lyrics), nameof(LyricsState));
     }
 
@@ -433,12 +454,12 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
     // ---------- Demo / test hooks ----------
 
     /// <summary>A fake song with fake lyrics (run with --demo &lt;image&gt;), for screenshots and benchmarks.</summary>
-    public void StartDemo(string? artworkPath)
+    public void StartDemo(string? artworkPath, string title = "Demo Song")
     {
         Demo = true;
         var words = new[] { "I can see the city lights from here", "Every colour bleeding into night", "Hold on, hold on to this", "We were never meant to fade", "Running through the afterglow", "Say my name like you mean it now", "Stars are falling on the boulevard", "Don't let go" };
         var lines = Enumerable.Range(0, 200).Select(i => new LyricLine(i, i * 3.2 + 1, words[i % words.Length])).ToList();
-        Track = new TrackInfo("demo", "Demo Song", "Aura", "Benchmark", 640);
+        Track = new TrackInfo("demo", title, "Aura", "Benchmark", 640);
         BitmapSource? img = null;
         if (artworkPath != null && File.Exists(artworkPath)) img = Decode(File.ReadAllBytes(artworkPath));
         Artwork = img;
@@ -453,6 +474,7 @@ public sealed class NowPlayingCenter : INotifyPropertyChanged
         TimingKnown = true;
         _basePosition = 0;
         _baseTime = Clock.Now;
+        PublishLyrics();
         AudioAnalyzer.Shared.IsPlayingHint = true;
         Raise(nameof(Track), nameof(Artwork), nameof(ArtworkVersion), nameof(Palette), nameof(Lyrics), nameof(LyricsState), nameof(IsPlaying), nameof(Source), nameof(SourceDetail), nameof(TimingKnown));
     }

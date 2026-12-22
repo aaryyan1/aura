@@ -24,7 +24,7 @@ public sealed class SmtcSource : IMediaSource
         get
         {
             var s = AppSettings.Shared;
-            return s.SrcSpotify || s.SrcYouTubeBrowser || s.SrcAppleMusic || s.SrcOtherApps || s.SrcYouTubeDesktop;
+            return s.SrcSpotify || s.SrcYouTubeBrowser || s.SrcYouTubeVideo || s.SrcAppleMusic || s.SrcOtherApps || s.SrcYouTubeDesktop;
         }
     }
 
@@ -77,10 +77,13 @@ public sealed class SmtcSource : IMediaSource
             SourceKind.Spotify => s.SrcSpotify,
             SourceKind.AppleMusic => s.SrcAppleMusic,
             SourceKind.YouTubeMusic => s.SrcYouTubeDesktop,
-            SourceKind.Browser => s.SrcYouTubeBrowser,
+            SourceKind.Browser => s.SrcYouTubeBrowser || s.SrcYouTubeVideo,
             _ => s.SrcOtherApps,
         };
     }
+
+    /// <summary>Identifies what's playing by exactly what the player published (shown titles may be tidied up).</summary>
+    private static string TrackId(string appId, GlobalSystemMediaTransportControlsSessionMediaProperties p) => $"{appId}|{p.Title}|{p.Artist}|{p.AlbumTitle}";
 
     public IReadOnlyList<PlaybackSnapshot> Poll()
     {
@@ -109,7 +112,9 @@ public sealed class SmtcSource : IMediaSource
                 string artist = props.Artist ?? "";
                 string album = props.AlbumTitle ?? "";
                 // YouTube Music tabs publish "Artist - Topic" style artists sometimes; strip the YouTube suffix.
+                string channel = artist;
                 if (artist.EndsWith(" - Topic")) artist = artist[..^8];
+                var id = TrackId(appId, props);
 
                 double duration = tl != null ? (tl.EndTime - tl.StartTime).TotalSeconds : 0;
                 bool unknownTimeline = tl == null || duration <= 0.5 || tl.LastUpdatedTime.Year < 2000;
@@ -128,12 +133,18 @@ public sealed class SmtcSource : IMediaSource
 
                 SourceKind shownKind = kind;
                 string detail = app;
+                bool isVideo = false;
                 if (isBrowser)
                 {
                     // Browsers don't say which site is playing; YouTube Music sends an album, plain YouTube doesn't.
                     bool ytm = album.Length > 0;
-                    shownKind = ytm ? SourceKind.YouTubeMusic : SourceKind.Browser;
-                    detail = (ytm ? "YouTube Music · " : "") + app;
+                    if (!(ytm ? AppSettings.Shared.SrcYouTubeBrowser : AppSettings.Shared.SrcYouTubeVideo)) continue;
+                    isVideo = !ytm;
+                    if (isVideo) (title, artist) = VideoTitle.Song(title, channel);
+                    // Only YouTube has "… - Topic" and VEVO channels; anything else could be any site.
+                    bool youTube = isVideo && (channel.EndsWith(" - Topic") || channel.EndsWith("VEVO", StringComparison.OrdinalIgnoreCase));
+                    shownKind = ytm ? SourceKind.YouTubeMusic : youTube ? SourceKind.YouTube : SourceKind.Browser;
+                    detail = (ytm ? "YouTube Music · " : youTube ? "YouTube · " : "") + app;
                 }
                 else if (kind == SourceKind.Other) detail = app;
 
@@ -149,7 +160,7 @@ public sealed class SmtcSource : IMediaSource
                 list.Add(new PlaybackSnapshot
                 {
                     Source = shownKind,
-                    Track = new TrackInfo($"{appId}|{title}|{artist}|{album}", title, artist, album, unknownTimeline ? 0 : duration),
+                    Track = new TrackInfo(id, title, artist, album, unknownTimeline ? 0 : duration) { IsVideo = isVideo },
                     IsPlaying = playing,
                     Position = position,
                     PositionUnknown = unknownTimeline,
@@ -169,7 +180,7 @@ public sealed class SmtcSource : IMediaSource
         {
             var props = session.TryGetMediaPropertiesAsync().AsTask().GetAwaiter().GetResult();
             // Only accept the thumbnail if the player still describes the same song.
-            if (props == null || props.Title != track.Title || props.Thumbnail == null) return null;
+            if (props == null || TrackId(key, props) != track.Id || props.Thumbnail == null) return null;
             using var ras = props.Thumbnail.OpenReadAsync().AsTask().GetAwaiter().GetResult();
             using var s = ras.AsStreamForRead();
             using var ms = new MemoryStream();

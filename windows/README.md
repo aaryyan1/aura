@@ -24,11 +24,15 @@ Visual Studio 2022 or Rider can open `Aura.sln` directly. NuGet restores Vortice
 | `AVAudioEngine` player | NAudio + TagLib (`Players/LocalPlayer.cs`) |
 | Menu bar extra | Tray icon (`UI/Tray.cs`) |
 
+Lyrics light up word by word (`Lyrics/LyricTiming.cs`), following the singer's voice heard by `Audio/VocalTracker.cs`, which also measures how far a lyrics file is off (auto-sync). In full screen, W switches words/lines and `[` `]` nudge the sync.
+
+**Not ported yet:** the Mac's music video in the visualizer and its live colours (settings `musicVideo`, `videoColors`). The Mac asks the browser for the video's address; the Windows media controls only give a title.
+
 The rest of `Core/`, `Audio/` (FFT, bands, beat detection, springs), `Lyrics/` and `Visuals/Palette.cs` are straight ports, and they keep the Mac's settings keys and defaults.
 
 ## Shaders
 
-Compiling the visualizer shader takes about 10 seconds, so the app ships precompiled bytecode in `Aura/Visuals/Compiled/`, along with a hash of the HLSL source. If you edit `Shaders.hlsl`, the app sees the hash has changed and compiles on first run (and caches the result in `%LOCALAPPDATA%\Aura\shaders`). To refresh the shipped copies, run:
+Compiling the visualizer shader takes about 80 seconds, so the app ships precompiled bytecode in `Aura/Visuals/Compiled/`, along with a hash of the HLSL source. If you edit `Shaders.hlsl`, the app sees the hash has changed and compiles on first run (and caches the result in `%LOCALAPPDATA%\Aura\shaders`). To refresh the shipped copies, run:
 
 ```powershell
 dotnet build
@@ -46,7 +50,10 @@ dotnet build
 | `--fullscreen` | Opens the full-screen visualizer at start |
 | `--screenshot <file.png> --page fullscreen` | Opens the full-screen visualizer and captures it |
 | `--stress` | Drives every page, control, mode and setting hard, then writes frame timing, leaks and errors to `stress.txt` |
-| `--selftest` | Checks LRC parsing, lyric timing and title cleanup, and writes `%LOCALAPPDATA%\Aura\selftest.txt` |
+| `--selftest` | Checks LRC parsing (word tags too), video titles, title cleanup and cover colours, and writes `%LOCALAPPDATA%\Aura\selftest.txt` |
+| `--synctest [song number]` | Runs word timing and auto-sync on six synthetic songs with a known singer (about a minute), and writes `synctest.txt` |
+| `--synth-song <dir>` | Writes one of those songs as a near-silent WAV with an `.lrc` that is 1.7 s late, for trying auto-sync in the real player |
+| `--transition <dir>` | Changes from one mock song to another and captures the change on the home page and in full screen |
 | `--compile-shaders <dir>` | Writes the precompiled shaders |
 | `<files or folders>` | Adds them to the library and plays the first ("Open with Aura") |
 

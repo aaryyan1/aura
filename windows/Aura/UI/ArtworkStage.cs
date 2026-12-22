@@ -13,8 +13,8 @@ namespace Aura.UI;
 
 /// <summary>
 /// Port of ArtworkStage (Effects.swift): idle float and mouse tilt with a moving sheen, Ken Burns drift, beat bump,
-/// a vinyl record that slides out and spins, a mirrored reflection, and a 3D card flip between tracks.
-/// The sleeve and vinyl are textured meshes in one Viewport3D so tilt and flip have real perspective and stay on the GPU.
+/// a vinyl record that slides out and spins, a mirrored reflection, and a soft dissolve (with a little swing) between covers.
+/// The sleeve and vinyl are textured meshes in one Viewport3D so the tilt has real perspective and stay on the GPU.
 /// </summary>
 public sealed class ArtworkStage : Canvas
 {
@@ -42,20 +42,29 @@ public sealed class ArtworkStage : Canvas
     private readonly AxisAngleRotation3D _vinylSpin = new(new Vector3D(0, 0, 1), 0);
     private readonly ImageBrush _discBrush = new() { Stretch = Stretch.Fill }, _shineBrush = new() { Stretch = Stretch.Fill }, _vShadowBrush = new() { Stretch = Stretch.Fill };
 
-    // Sleeve: two art cards (incoming / outgoing for the flip) and a fixed sheen + border on top.
+    // Sleeve: two art cards (incoming / outgoing for the dissolve) and a fixed sheen + border on top.
+    // Each card is the cover with a pre-blurred copy over it; fading that copy reads as a blur changing strength.
     private sealed class Card
     {
         public readonly GeometryModel3D Model = new();
-        public readonly ImageBrush Art = new() { Stretch = Stretch.UniformToFill };
+        public readonly ImageBrush Art = new() { Stretch = Stretch.UniformToFill }, Soft = new() { Stretch = Stretch.UniformToFill };
+        public readonly DiffuseMaterial ArtMaterial, SoftMaterial;
         public readonly ScaleTransform Zoom = new(1, 1, 0.5, 0.5);
         public readonly TranslateTransform Drift = new();
-        public readonly AxisAngleRotation3D Flip = new(new Vector3D(0, 1, 0), 0);
-        public readonly ScaleTransform3D Scale = new(1, 1, 1);
         public Card()
         {
-            Art.RelativeTransform = new TransformGroup { Children = { Zoom, Drift } };
-            Model.Material = new DiffuseMaterial(Art);
-            Model.Transform = new Transform3DGroup { Children = { Scale, new RotateTransform3D(Flip) } };
+            Art.RelativeTransform = Soft.RelativeTransform = new TransformGroup { Children = { Zoom, Drift } };
+            Model.Material = new MaterialGroup { Children = { (ArtMaterial = new DiffuseMaterial(Art)), (SoftMaterial = new DiffuseMaterial(Soft)) } };
+        }
+        /// <summary>Overall opacity, how blurred (0…1), and brightness (1 = as is).</summary>
+        public void Set(double opacity, double blur, double light)
+        {
+            // Two layers that together cover exactly `opacity`, `blur` of it from the soft copy.
+            double soft = opacity * blur;
+            Soft.Opacity = soft;
+            Art.Opacity = soft >= 1 ? 0 : (opacity - soft) / (1 - soft);
+            byte l = (byte)Math.Clamp(light * 255, 0, 255);
+            ArtMaterial.Color = SoftMaterial.Color = Color.FromRgb(l, l, l);
         }
     }
     private Card _front = new(), _back = new();
@@ -74,8 +83,8 @@ public sealed class ArtworkStage : Canvas
     private double _padBlack, _padPrimary, _padSecondary;
     private (double size, Color p, Color s) _bakedFor;
     private readonly Canvas _reflection = new() { ClipToBounds = true, IsHitTestVisible = false };
-    private readonly Rectangle _reflectionArt = new() { RadiusX = Radius, RadiusY = Radius };
-    private readonly ImageBrush _reflectionBrush = new() { Stretch = Stretch.UniformToFill };
+    private readonly Rectangle _reflectionArt = new() { RadiusX = Radius, RadiusY = Radius }, _reflectionOld = new() { RadiusX = Radius, RadiusY = Radius };
+    private readonly ImageBrush _reflectionBrush = new() { Stretch = Stretch.UniformToFill }, _reflectionOldBrush = new() { Stretch = Stretch.UniformToFill };
     private readonly LinearGradientBrush _reflectionMask = new() { MappingMode = BrushMappingMode.Absolute, GradientStops = { new GradientStop(Color.FromArgb(66, 0, 0, 0), 0), new GradientStop(Color.FromArgb(0, 0, 0, 0), 1) } };
     private readonly ScaleTransform _reflZoom = new(1, 1, 0.5, 0.5);
     private readonly TranslateTransform _reflDrift = new();
@@ -86,11 +95,11 @@ public sealed class ArtworkStage : Canvas
 
     // Motion state (StageMotion).
     private Spring _tx = new(0, 55, 12), _ty = new(0, 55, 12), _vinylOut = new(0, 26, 9.5);
-    private Spring _flip = new(1, 54.6, 12.1);
     private double _vinylAngle, _vinylSpeed, _playScale = 0.965;
     private double _last;
     private Point? _hover;
-    private int _artVersion = int.MinValue;
+    private double _seenCoverChange = double.NaN;
+    private bool _settled;
     private Palette _palette;
     private ImageSource? _artImage;
     private double _discFor = -1;
@@ -109,9 +118,11 @@ public sealed class ArtworkStage : Canvas
         foreach (var img in new[] { _shadowBlack, _glowPrimary, _glowSecondary }) RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.Linear);
 
         _reflectionArt.Fill = _reflectionBrush;
-        _reflectionBrush.RelativeTransform = new TransformGroup { Children = { _reflZoom, _reflDrift, new ScaleTransform(1, -1, 0.5, 0.5) } };
+        _reflectionOld.Fill = _reflectionOldBrush;
+        _reflectionOldBrush.RelativeTransform = _reflectionBrush.RelativeTransform = new TransformGroup { Children = { _reflZoom, _reflDrift, new ScaleTransform(1, -1, 0.5, 0.5) } };
+        _reflection.Children.Add(_reflectionOld);
         _reflection.Children.Add(_reflectionArt);
-        _reflectionArt.OpacityMask = _reflectionMask;
+        _reflection.OpacityMask = _reflectionMask;
         _reflection.Effect = new BlurEffect { Radius = 6, RenderingBias = RenderingBias.Performance };
         _reflection.RenderTransform = _reflShift;
 
@@ -186,7 +197,7 @@ public sealed class ArtworkStage : Canvas
 
         _reflection.Width = s; _reflection.Height = s * 0.3;
         SetLeft(_reflection, 0); SetTop(_reflection, s + 10);
-        _reflectionArt.Width = s; _reflectionArt.Height = s;
+        _reflectionArt.Width = _reflectionOld.Width = s; _reflectionArt.Height = _reflectionOld.Height = s;
         _reflectionMask.StartPoint = new Point(0, 0);
         _reflectionMask.EndPoint = new Point(0, s * 0.3);
         _reflection.Visibility = AppSettings.Shared.ArtReflection ? Visibility.Visible : Visibility.Collapsed;
@@ -231,7 +242,9 @@ public sealed class ArtworkStage : Canvas
         var m = Motion.Shared.Sample();
         bool playing = c.IsPlaying;
 
-        if (c.ArtworkVersion != _artVersion || c.Palette != _palette) ArtChanged(c);
+        var fade = ArtFade.Shared;
+        fade.Update(c.Artwork, now);
+        if (fade.ChangedAt != _seenCoverChange || (c.Artwork == null && c.Palette != _palette)) ArtChanged(c, now);
 
         // StageMotion.step
         double idleX = Math.Sin(now * 0.41) * 0.12 + Math.Sin(now * 0.17) * 0.05;
@@ -270,21 +283,23 @@ public sealed class ArtworkStage : Canvas
         double zoom = st.ArtKenBurns ? 1.09 + 0.06 * Math.Sin(now * 0.085) : 1;
         double dx = st.ArtKenBurns ? Math.Sin(now * 0.061) * 0.028 : 0;
         double dy = st.ArtKenBurns ? Math.Cos(now * 0.073) * 0.028 : 0;
-        foreach (var card in new[] { _front, _back })
+        // Cover change (1.1 s): the outgoing cover drifts back, softens and dims as the new one comes into focus.
+        double p = fade.Progress(now, 1.1);
+        _front.Zoom.ScaleX = _front.Zoom.ScaleY = zoom * (1.12 - 0.12 * p);
+        _back.Zoom.ScaleX = _back.Zoom.ScaleY = zoom * (1 + 0.06 * p);
+        _front.Drift.X = _back.Drift.X = dx; _front.Drift.Y = _back.Drift.Y = dy;
+        if (p < 1 || !_settled)
         {
-            card.Zoom.ScaleX = card.Zoom.ScaleY = zoom;
-            card.Drift.X = dx; card.Drift.Y = dy;
+            _settled = p >= 1;
+            _front.Set(p, 1 - p, 1);
+            _back.Set(p < 1 && _back.Art.ImageSource != null ? 1 : 0, p, 1 - 0.25 * p);
+            _reflectionBrush.Opacity = p;
+            _reflectionOld.Visibility = p < 1 ? Visibility.Visible : Visibility.Collapsed;
+            if (_settled) { _back.Art.ImageSource = _back.Soft.ImageSource = _reflectionOldBrush.ImageSource = null; _front.Soft.ImageSource = null; }
         }
         _reflZoom.ScaleX = _reflZoom.ScaleY = zoom;
         _reflDrift.X = dx; _reflDrift.Y = dy;
         _reflShift.X = -outV * s * 0.15;
-
-        // Card flip: spring(response 0.85, damping 0.82). Incoming from −100°, outgoing to +100°.
-        _flip.Step(1, dt);
-        double p = _flip.Value;
-        SetFlip(_front, -100 * (1 - p), Math.Clamp(p, 0, 1));
-        if (_back.Model.Material is DiffuseMaterial && p < 0.999) SetFlip(_back, 100 * p, Math.Clamp(1 - p, 0, 1));
-        else _back.Art.Opacity = 0;
 
         // Shadows.
         double bass = m.Bass, pulse = m.Pulse;
@@ -347,32 +362,26 @@ public sealed class ArtworkStage : Canvas
         return rtb;
     }
 
-    private static void SetFlip(Card card, double angle, double opacity)
+    private void ArtChanged(NowPlayingCenter c, double now)
     {
-        card.Flip.Angle = angle;
-        double sc = 1 - 0.14 * Math.Min(1, Math.Abs(angle) / 100);
-        card.Scale.ScaleX = card.Scale.ScaleY = sc;
-        card.Art.Opacity = opacity;
-    }
-
-    private void ArtChanged(NowPlayingCenter c)
-    {
-        bool first = _artVersion == int.MinValue;
-        bool artSwap = c.ArtworkVersion != _artVersion;
-        _artVersion = c.ArtworkVersion;
+        var fade = ArtFade.Shared;
+        bool swap = fade.ChangedAt != _seenCoverChange;
+        _seenCoverChange = fade.ChangedAt;
         _palette = c.Palette;
         ImageSource img = c.Artwork ?? Placeholder(c.Palette);
-        if (artSwap && !first && _artImage != null)
+        bool fresh = swap && now - fade.ChangedAt < 1.1;
+        if (fresh)
         {
-            // Swap cards: the current one flips out, the new one flips in.
-            (_front, _back) = (_back, _front);
-            _back.Art.ImageSource = _artImage;
-            _flip = new Spring(0, 54.6, 12.1);
-            // Draw order: outgoing behind incoming.
-            var sleeve = (Model3DGroup)_scene.Children[^1];
-            sleeve.Children.Remove(_front.Model);
-            sleeve.Children.Insert(1, _front.Model);
+            // What was on this card, or (page opened mid-change) the cover that was showing elsewhere.
+            var old = _artImage ?? fade.Previous ?? Placeholder(c.Palette);
+            _back.Art.ImageSource = _reflectionOldBrush.ImageSource = old;
+            // The Mac blurs by 14–18 pt on a ~380 pt cover; the same share of a 192 px copy.
+            _back.Soft.ImageSource = ArtFade.Blurred(old, 192, 15);
+            _front.Soft.ImageSource = ArtFade.Blurred(img, 192, 18);
+            // A little swing as the new art dissolves in; a page opened later doesn't swing.
+            if (now - fade.ChangedAt < 0.5) { _ty.Kick(-70); _tx.Kick(18); }
         }
+        _settled = false;
         _artImage = img;
         _front.Art.ImageSource = img;
         _reflectionBrush.ImageSource = img;

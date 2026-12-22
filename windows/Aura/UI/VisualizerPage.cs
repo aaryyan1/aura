@@ -194,10 +194,40 @@ public sealed class VisualizerControlBar : Border
         }
         col.Children.Add(fonts);
         col.Children.Add(Ui.Slider("Size", nameof(AppSettings.StageLyricsScale), 0.6, 1.6, v => $"{v:0.0}×"));
-        col.Children.Add(Ui.Slider("Timing", nameof(AppSettings.LyricsOffset), -3, 3, v => (v >= 0 ? "+" : "") + $"{v:0.0}s", 0.1));
+        var tm = Ui.Section("Timing");
+        tm.Margin = new Thickness(0, 10, 0, 0);
+        col.Children.Add(tm);
+        var timing = new WrapPanel();
+        foreach (var m in Enum.GetValues<LyricsTimingMode>())
+            timing.Children.Add(Ui.Tile(Ui.Text(m.Name(), 13), AppSettings.Shared.LyricsTiming == m, () => AppSettings.Shared.LyricsTiming = m, "ltiming"));
+        col.Children.Add(timing);
+        col.Children.Add(Ui.Switch("Auto-sync to the singer's voice", nameof(AppSettings.LyricsAutoSync), "Aura listens to the vocals to line the lyrics up, and remembers each song. If words still light up before you hear them, press minus; your setting is kept for this song."));
+        col.Children.Add(SyncRow());
         _studio.Child = PopupCard(new ScrollViewer { Content = col, MaxHeight = 620, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, 560);
         _studio.PlacementTarget = target;
         _studio.IsOpen = true;
+    }
+
+    /// <summary>This song's lyric sync: status, nudges, and back to auto.</summary>
+    private static FrameworkElement SyncRow()
+    {
+        var sync = Lyrics.LyricSync.Shared;
+        var row = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 6, 0, 0) };
+        var status = Ui.Text("", 13);
+        status.VerticalAlignment = VerticalAlignment.Center;
+        var auto = Ui.Pill("Auto", sync.ResetToAuto);
+        foreach (var b in new[] { auto, Ui.IconButton("\uE710", () => sync.Nudge(0.1), "Lyrics earlier", 13), Ui.IconButton("\uE738", () => sync.Nudge(-0.1), "Lyrics later", 13) })
+        {
+            DockPanel.SetDock(b, Dock.Right);
+            row.Children.Add(b);
+        }
+        row.Children.Add(status);
+        void Show() { status.Text = sync.StatusText; auto.Visibility = sync.Status == Lyrics.LyricSync.SyncStatus.Manual ? Visibility.Visible : Visibility.Collapsed; }
+        var tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(0.25) };
+        tick.Tick += (_, _) => Show();
+        row.Loaded += (_, _) => { Show(); sync.Changed += Show; tick.Start(); };
+        row.Unloaded += (_, _) => { sync.Changed -= Show; tick.Stop(); };
+        return row;
     }
 
     private void OpenSpeed(UIElement target)

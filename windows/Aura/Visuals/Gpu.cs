@@ -10,7 +10,7 @@ using Vortice.DXGI;
 
 namespace Aura.Visuals;
 
-/// <summary>Must match `struct Uniforms` in Shaders.hlsl (128 bytes, 8 registers).</summary>
+/// <summary>Must match `struct Uniforms` in Shaders.hlsl (144 bytes, 9 registers).</summary>
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct ShaderUniforms
 {
@@ -20,8 +20,11 @@ public struct ShaderUniforms
     public float Thickness, Intensity, CornerRadius, NotchWidth, NotchHeight, Speed;
     public int Style, ColorMode;
     public float BeatAge, HasArt, Kick, Playing;
+    /// <summary>Song change: 0 → 1 as the previous cover dissolves into the current one (1 when settled).</summary>
+    public float ArtMix, PrevHasArt;
+    public float Pad0, Pad1;
 
-    public static ShaderUniforms Create() => new() { Thickness = 60, Intensity = 1, Speed = 1, BeatAge = 10 };
+    public static ShaderUniforms Create() => new() { Thickness = 60, Intensity = 1, Speed = 1, BeatAge = 10, ArtMix = 1 };
 }
 
 /// <summary>The one D3D11 device, compiled shaders, and the album-art texture (with a full mip chain for cheap blur).</summary>
@@ -43,15 +46,17 @@ public sealed class Gpu
     public ID3D11BlendState Opaque { get; }
     public ID3D11RasterizerState NoCull { get; }
 
-    private ID3D11Texture2D? _artTex;
-    private ID3D11ShaderResourceView? _artSrv;
+    private ID3D11Texture2D? _artTex, _prevTex;
+    private ID3D11ShaderResourceView? _artSrv, _prevSrv;
+    private double _artChangedAt = -100;
+    private const double ArtFadeSeconds = 1.6;
     private readonly ID3D11ShaderResourceView _blankSrv;
     private int _artVersion = -1;
     private readonly object _lock = new();
 
     static Gpu()
     {
-        if (Marshal.SizeOf<ShaderUniforms>() != 128) throw new InvalidOperationException("ShaderUniforms must be 128 bytes");
+        if (Marshal.SizeOf<ShaderUniforms>() != 144) throw new InvalidOperationException("ShaderUniforms must be 144 bytes");
     }
 
     private Gpu()
@@ -85,7 +90,7 @@ public sealed class Gpu
             MinLOD = 0,
             MaxLOD = float.MaxValue,
         });
-        UniformBuffer = Device.CreateBuffer(128, BindFlags.ConstantBuffer, ResourceUsage.Default, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
+        UniformBuffer = Device.CreateBuffer(144, BindFlags.ConstantBuffer, ResourceUsage.Default, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
         BandBuffer = Device.CreateBuffer(256, BindFlags.ConstantBuffer, ResourceUsage.Default, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
         Opaque = Device.CreateBlendState(BlendDescription.Opaque);
         // The full-screen triangle winds counter-clockwise; D3D's default state would cull it.
@@ -160,12 +165,28 @@ public sealed class Gpu
         var center = NowPlayingCenter.Shared;
         if (center.ArtworkVersion != _artVersion)
         {
+            bool first = _artVersion == -1;
             _artVersion = center.ArtworkVersion;
-            _artSrv?.Dispose(); _artSrv = null;
-            _artTex?.Dispose(); _artTex = null;
+            // Keep the outgoing cover on the GPU for the length of the cross-fade.
+            _prevSrv?.Dispose(); _prevTex?.Dispose();
+            (_prevSrv, _prevTex) = (_artSrv, _artTex);
+            _artSrv = null; _artTex = null;
             if (center.Artwork is BitmapSource img) Upload(img);
+            if (!first) _artChangedAt = Audio.Clock.Now;
         }
         return _artSrv != null ? (_artSrv, true) : (_blankSrv, false);
+    }
+
+    /// <summary>Where the change of cover is: 0 → 1 (eased), and whether there was a cover before.</summary>
+    public (float mix, bool prevHasArt) ArtTransition()
+    {
+        lock (_lock)
+        {
+        CurrentArt();
+        double t = Math.Clamp((Audio.Clock.Now - _artChangedAt) / ArtFadeSeconds, 0, 1);
+        if (t >= 1 && _prevSrv != null) { _prevSrv.Dispose(); _prevSrv = null; _prevTex?.Dispose(); _prevTex = null; }
+        return ((float)(t * t * (3 - 2 * t)), _prevSrv != null);
+        }
     }
 
     private void Upload(BitmapSource img)
@@ -208,13 +229,13 @@ public sealed class Gpu
             ctx.VSSetShader(Vertex);
             ctx.PSSetShader(ps);
             ctx.PSSetConstantBuffers(0, new[] { UniformBuffer, BandBuffer });
-            ctx.PSSetShaderResources(0, 1, new[] { art });
+            ctx.PSSetShaderResources(0, 2, new[] { art, _prevSrv ?? art });
             ctx.PSSetSampler(0, Sampler);
             ctx.Draw(3, 0);
         }
     }
 
-    public bool HasArt => CurrentArt().hasArt;
+    public bool HasArt { get { lock (_lock) return CurrentArt().hasArt; } }
 
     /// <summary>Renders a mode into a small bitmap (for the mode gallery).</summary>
     public BitmapSource RenderStill(VisualizerMode mode, int w, int h, Palette p)
@@ -329,6 +350,9 @@ public sealed class ShaderRenderer
         u.Time = _time;
         u.Speed = speed;
         u.HasArt = Gpu.Shared.HasArt ? 1 : 0;
+        var (mix, prevHas) = Gpu.Shared.ArtTransition();
+        u.ArtMix = mix;
+        u.PrevHasArt = prevHas ? 1 : 0;
 
         if (RenderKind == Kind.Rim)
         {

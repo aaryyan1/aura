@@ -330,7 +330,12 @@ public sealed class LocalPlayer : INotifyPropertyChanged
         public int Read(float[] buffer, int offset, int count)
         {
             int n = _src.Read(buffer, offset, count);
-            if (n > 0) AudioAnalyzer.Shared.FeedSamples(buffer.AsSpan(offset, n), WaveFormat.Channels, WaveFormat.SampleRate, AudioAnalyzer.Feed.Local);
+            if (n > 0)
+            {
+                var span = buffer.AsSpan(offset, n);
+                AudioAnalyzer.Shared.FeedSamples(span, WaveFormat.Channels, WaveFormat.SampleRate, AudioAnalyzer.Feed.Local);
+                VocalTracker.Shared.Feed(span, WaveFormat.Channels, WaveFormat.SampleRate, AudioAnalyzer.Feed.Local);
+            }
             return n;
         }
     }

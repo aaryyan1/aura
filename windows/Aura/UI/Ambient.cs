@@ -45,7 +45,7 @@ internal static class Additive
 /// <summary>
 /// Port of AmbientBackground (Components.swift): black, a slowly turning heavily blurred copy of the art, a drifting
 /// palette mesh added like light, the Nebula visualizer dimmed, a vignette, a top-to-bottom shade and film grain.
-/// Art and colour changes cross-fade over 1.5 s.
+/// Covers cross-fade over 2.2 s, colours over 1.5 s.
 /// </summary>
 public sealed class AmbientBackground : Grid
 {
@@ -59,8 +59,7 @@ public sealed class AmbientBackground : Grid
     private readonly VisualizerView _viz = new() { Intensity = 0.45f, FixedMode = VisualizerMode.Nebula, Opacity = 0.6, IsHitTestVisible = false };
     private readonly Rectangle _vignette = new() { IsHitTestVisible = false };
     private readonly RadialGradientBrush _vignetteBrush = new() { MappingMode = BrushMappingMode.Absolute };
-    private int _artVersion = int.MinValue;
-    private double _fadeStart = -10;
+    private double _seenChange = double.NaN;
     private double[] _from = new double[9], _to = new double[9];   // palette crossfade
     private Palette _palette = Palette.Default;
     private Palette _prevPalette = Palette.Default;
@@ -109,24 +108,6 @@ public sealed class AmbientBackground : Grid
         _vignetteBrush.RadiusX = _vignetteBrush.RadiusY = 1100;
     }
 
-    /// <summary>The art blurred once (radius 90 at full size ≈ 10 px at 256) so the per-frame work is a cheap rotation.</summary>
-    private static BitmapSource Blurred(BitmapSource art)
-    {
-        const int n = 256;
-        var img = new Image { Source = art, Width = n, Height = n, Stretch = Stretch.UniformToFill, Effect = new BlurEffect { Radius = 14, KernelType = KernelType.Gaussian } };
-        var host = new Grid { Width = n, Height = n, ClipToBounds = true, Background = Brushes.Black };
-        host.Children.Add(img);
-        // Bleed: draw the image larger so the blur has no dark rim.
-        img.Margin = new Thickness(-24);
-        img.Width = img.Height = n + 48;
-        host.Measure(new Size(n, n));
-        host.Arrange(new Rect(0, 0, n, n));
-        var rtb = new RenderTargetBitmap(n, n, 96, 96, PixelFormats.Pbgra32);
-        rtb.Render(host);
-        rtb.Freeze();
-        return rtb;
-    }
-
     private static Brush Grain()
     {
         const int n = 256;
@@ -145,19 +126,17 @@ public sealed class AmbientBackground : Grid
     {
         var c = NowPlayingCenter.Shared;
         double t = Clock.Now;
-        if (c.ArtworkVersion != _artVersion)
+        var fade = ArtFade.Shared;
+        fade.Update(c.Artwork, t);
+        if (fade.ChangedAt != _seenChange)
         {
-            _artVersion = c.ArtworkVersion;
+            _seenChange = fade.ChangedAt;
             _aFront = !_aFront;
-            var front = _aFront ? _artA : _artB;
-            front.Source = c.Artwork != null ? Blurred(c.Artwork) : null;
-            _fadeStart = t;
+            (_aFront ? _artA : _artB).Source = c.Artwork != null ? ArtFade.Blurred(c.Artwork, 256, 14) : null;
         }
         if (c.Palette != _palette) { _prevPalette = Mix(_prevPalette, _palette, PaletteMix(t)); _palette = c.Palette; _paletteAt = t; }
 
-        // easeInOut(1.5 s) cross-fade between the two art layers.
-        double f = Math.Clamp((t - _fadeStart) / 1.5, 0, 1);
-        f = f < 0.5 ? 2 * f * f : 1 - Math.Pow(-2 * f + 2, 2) / 2;
+        double f = fade.Progress(t, 2.2);
         var (fr, bk) = _aFront ? (_artA, _artB) : (_artB, _artA);
         fr.Opacity = fr.Source != null ? 0.55 * f : 0;
         bk.Opacity = bk.Source != null ? 0.55 * (1 - f) : 0;

@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Aura.Core;
 
-public enum SourceKind { AppleMusic, Spotify, YouTubeMusic, Browser, Other, Local }
+public enum SourceKind { AppleMusic, Spotify, YouTubeMusic, Browser, Other, Local, YouTube }
 
 public static class SourceKindInfo
 {
@@ -14,6 +14,7 @@ public static class SourceKindInfo
         SourceKind.AppleMusic => "Apple Music",
         SourceKind.Spotify => "Spotify",
         SourceKind.YouTubeMusic => "YouTube Music",
+        SourceKind.YouTube => "YouTube",
         SourceKind.Browser => "Browser",
         SourceKind.Local => "Aura Player",
         _ => "Media",
@@ -25,6 +26,7 @@ public static class SourceKindInfo
         SourceKind.AppleMusic => "\uEC4F",
         SourceKind.Spotify => "\uE704",
         SourceKind.YouTubeMusic => "\uE714",
+        SourceKind.YouTube => "\uE714",
         SourceKind.Browser => "\uE774",
         SourceKind.Local => "\uE958",
         _ => "\uE8D6",
@@ -38,7 +40,11 @@ public sealed record TrackInfo(
     string Album,
     double Duration,
     string? ArtworkUrl = null,
-    string? FilePath = null);
+    string? FilePath = null)
+{
+    /// <summary>A music video, so its length and title may differ from the song's.</summary>
+    public bool IsVideo { get; init; }
+}
 
 public sealed class PlaybackSnapshot
 {

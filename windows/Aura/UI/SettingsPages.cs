@@ -193,6 +193,8 @@ public static class SettingsPages
         var yt = new MacForm.Section("YouTube Music");
         yt.Add(MacForm.Toggle("YouTube Music in a browser", nameof(AppSettings.SrcYouTubeBrowser)));
         yt.Add(MacForm.Note("Works with Chrome, Edge, Brave, Opera, Vivaldi and Firefox through the Windows media controls: title, artist, artwork and play/pause. Timing comes from the browser when it reports it."));
+        yt.Add(MacForm.Toggle("Music videos in a browser (YouTube)", nameof(AppSettings.SrcYouTubeVideo)));
+        yt.Add(MacForm.Note("Aura reads the song and artist from the video's title and finds its lyrics. Windows doesn't say which site a tab is on, so videos from other sites show up here too."));
         yt.Add(MacForm.Toggle("YouTube Music desktop app", nameof(AppSettings.SrcYouTubeDesktop)));
         var conn = new Grid();
         conn.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -217,7 +219,9 @@ public static class SettingsPages
         ly.Add(MacForm.Toggle("Floating desktop lyrics", nameof(AppSettings.FloatingLyrics)));
         ly.Add(MacForm.Segmented("Position", Enum.GetValues<LyricsPosition>(), p => p.ToString(), () => s.FloatingLyricsPosition, p => s.FloatingLyricsPosition = p));
         ly.Add(MacForm.Slider("Text size", nameof(AppSettings.FloatingLyricsSize), 18, 60, v => $"{v:0} pt"));
-        ly.Add(MacForm.Slider("Sync offset", nameof(AppSettings.LyricsOffset), -3, 3, v => (v >= 0 ? "+" : "−") + $"{Math.Abs(v):0.00}s"));
+        ly.Add(MacForm.Segmented("Timing", Enum.GetValues<LyricsTimingMode>(), m => m.Name(), () => s.LyricsTiming, m => s.LyricsTiming = m));
+        ly.Add(MacForm.Toggle("Auto-sync lyrics to the singer's voice", nameof(AppSettings.LyricsAutoSync)));
+        ly.Add(MacForm.Note("Aura listens to the vocals (on this PC, nothing is recorded) to line each song's lyrics up, and remembers it. Fine-tune any song with − / + next to the lyrics; your setting is kept for that song."));
         ly.Add(MacForm.Note("Synced lyrics come from LRCLIB (lrclib.net), or from an .lrc file next to a local song."));
         col.Children.Add(ly);
 

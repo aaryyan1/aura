@@ -138,8 +138,9 @@ public static class StressTest
                 pi.SetValue(s, !(bool)pi.GetValue(s)!); await Task.Delay(150);
             }
             s.ColorMode = ColorMode.Custom; await Task.Delay(400); s.ColorMode = ColorMode.Artwork;
-            for (int i = 0; i < 5; i++) { s.LyricsOffset += 0.1; await Task.Delay(60); }
-            s.LyricsOffset = 0;
+            for (int i = 0; i < 5; i++) { Lyrics.LyricSync.Shared.Nudge(0.1); await Task.Delay(60); }
+            Lyrics.LyricSync.Shared.ResetToAuto();
+            for (int i = 0; i < 4; i++) { T("timing", () => s.LyricsTiming = s.LyricsTiming == LyricsTimingMode.Word ? LyricsTimingMode.Line : LyricsTimingMode.Word); await Task.Delay(150); }
             s.FloatingLyricsSize = 60; await Task.Delay(200); s.FloatingLyricsSize = 34;
         });
 

@@ -16,7 +16,7 @@ public readonly record struct Palette(Vector4 Primary, Vector4 Secondary, Vector
     public static Vector4 FromColor(Color c) => new(c.R / 255f, c.G / 255f, c.B / 255f, 1);
 }
 
-/// <summary>Picks three vivid colours from album art with a small k-means over a 32×32 downscale (port of Palette.swift).</summary>
+/// <summary>Picks three colours that match the album art with a small k-means over a 32×32 downscale (port of Palette.swift).</summary>
 public static class PaletteExtractor
 {
     public static Palette Extract(BitmapSource image)
@@ -65,43 +65,49 @@ public static class PaletteExtractor
         var counts = new float[k];
         foreach (var a in assign) counts[a]++;
 
-        var cands = new List<(Vector3 rgb, float h, float s, float b, float score)>();
+        var cands = new List<(Vector3 rgb, float h, float s, float b, float share, float score)>();
         for (int c = 0; c < k; c++)
         {
             if (counts[c] <= 0) continue;
             var (hh, ss, bb) = Hsb(centers[c]);
             float share = counts[c] / count;
-            cands.Add((centers[c], hh, ss, bb, share * (0.25f + ss * 1.5f) * (0.3f + bb)));
+            // Mostly "how much of the cover is this colour", with a mild preference for colour over grey/black.
+            // (A strong preference for saturation let a tiny orange speck beat a cover that is all sand.)
+            cands.Add((centers[c], hh, ss, bb, share, share * (0.55f + ss * 0.6f) * (0.25f + bb)));
         }
         cands.Sort((x, y) => y.score.CompareTo(x.score));
         if (cands.Count == 0) return Palette.Default;
         var first = cands[0];
 
         static float HueDist(float a, float b) { var d = MathF.Abs(a - b); return MathF.Min(d, 1 - d); }
-        var picked = new List<(Vector3 rgb, float h, float s, float b, float score)> { first };
+        var picked = new List<(Vector3 rgb, float h, float s, float b, float share, float score)> { first };
         foreach (var c in cands.Skip(1))
         {
             if (picked.Count >= 3) break;
-            if (picked.All(p => HueDist(p.h, c.h) > 0.06f || MathF.Abs(p.b - c.b) > 0.3f)) picked.Add(c);
+            if (c.share <= 0.09f) continue;
+            if (picked.All(p => HueDist(p.h, c.h) > 0.06f || MathF.Abs(p.b - c.b) > 0.3f || MathF.Abs(p.s - c.s) > 0.25f)) picked.Add(c);
         }
         while (picked.Count < 3)
         {
+            // Nearly one colour: use lighter and deeper shades of it rather than inventing new hues.
             var c = first;
-            c.h = (first.h + (picked.Count == 1 ? 0.08f : -0.1f) + 1) % 1;
+            if (picked.Count == 1) { c.b = MathF.Min(1, c.b * 1.25f + 0.1f); c.s *= 0.8f; }
+            else { c.h = (first.h + 0.03f) % 1; c.s = MathF.Min(1, c.s * 1.15f); }
             picked.Add(c);
         }
+        // Faithful, but bright enough to glow: keep each colour's hue and roughly its saturation, only lifting
+        // dark colours. Muted covers stay muted (sand stays sand, not orange); vivid covers stay vivid.
         var vivid = picked.Select(c =>
         {
-            bool gray = c.s < 0.12f;
-            float s = gray ? c.s : MathF.Max(c.s, 0.6f);
-            float b = MathF.Max(c.b, 0.85f);
+            float s = c.s < 0.08f ? c.s : MathF.Min(1, c.s * 1.12f + 0.02f);
+            float b = MathF.Max(c.b, 0.72f);
             var rgb = RgbFrom(c.h, s, b);
             return new Vector4(rgb, 1);
         }).ToArray();
         return new Palette(vivid[0], vivid[1], vivid[2]);
     }
 
-    private static (float h, float s, float b) Hsb(Vector3 c)
+    public static (float h, float s, float b) Hsb(Vector3 c)
     {
         float mx = MathF.Max(c.X, MathF.Max(c.Y, c.Z)), mn = MathF.Min(c.X, MathF.Min(c.Y, c.Z)), d = mx - mn;
         float h = 0;
